@@ -15,6 +15,7 @@ import * as esbuild from 'esbuild';
 import { createRequire } from 'module';
 import zlib from 'zlib';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 
@@ -726,6 +727,49 @@ const section = name => console.log(`\n${name}`);
 		emit(tab, 'Browser.downloadProgress', { guid: 'g1', state: 'completed', totalBytes: 10, receivedBytes: 10 });
 		eq('Page.* + Browser.* announce one download once', tab.downloads.length, 1);
 		eq('the single entry receives progress', tab.downloads[0].state, 'completed');
+	}
+}
+
+// ------------------------------------------------------ http-server: endpoint
+{
+	section('bridge endpoint — the bridge answers over its platform transport (unix socket / named pipe)');
+	const { socketPathFor, ensureSocketsDir } = await load('src/extension.ts');
+	const { BridgeServer } = await load('src/http-server.ts');
+	await ensureSocketsDir();
+	const socketPath = socketPathFor(`unit-test-${process.pid}`);
+	const server = new BridgeServer({}, { appendLine() {} });
+	await server.startOnSocket(socketPath);
+	try {
+		const status = await new Promise((resolve, reject) => {
+			const req = http.get({ socketPath, path: '/unit-test', timeout: 5000 }, res => { res.resume(); resolve(res.statusCode); });
+			req.on('timeout', () => req.destroy(new Error('no response within 5s')));
+			req.on('error', reject);
+		});
+		eq('a request over the endpoint gets an HTTP response', status, 404);
+	} finally {
+		await server.stop();
+	}
+}
+
+// ------------------------------------------------------------------ manifest
+{
+	section('manifest — every contributed command is registered and every setting is read');
+	const manifest = JSON.parse(fs.readFileSync('package.json', 'utf-8'));
+	const source = fs.readdirSync('src')
+		.filter(file => file.endsWith('.ts'))
+		.map(file => fs.readFileSync(path.join('src', file), 'utf-8'))
+		.join('\n');
+	// extension.ts registers each command through `registerCmd('<name>', …)`, under both namespaces.
+	for (const { command } of manifest.contributes.commands) {
+		const name = command.slice(command.indexOf('.') + 1);
+		eq(`command ${command} is registered`, source.includes(`registerCmd('${name}'`) || source.includes(`registerCommand('${command}'`), true);
+	}
+	// A setting is read with `get`, `inspect` or `migratedGet`: by its full key, or by its
+	// short key on a configuration scoped to the namespace.
+	for (const key of [manifest.contributes.configuration].flat().flatMap(c => Object.keys(c.properties ?? {}))) {
+		const name = key.slice(key.indexOf('.') + 1);
+		const read = new RegExp(`\\b(get|inspect|migratedGet)(<[^>]*>)?\\('(${key}|${name})'`);
+		eq(`setting ${key} is read`, read.test(source), true);
 	}
 }
 
