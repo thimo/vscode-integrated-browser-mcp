@@ -5,6 +5,11 @@ All notable changes to the Integrated Browser MCP extension are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+- **MCP clients started by an extension now reach the browser of their own VS Code window.** The MCP server now finds that window through its parent processes. It looks them up in the background as soon as it starts, so a slow lookup (for example through PowerShell on Windows) does not block the server. A browser call only waits if the lookup is still running. Before, it could pick the wrong window in 3 cases. When the correct window had no folder open, it could take the newest window, or the window whose folder contains the `cwd` most narrowly. When the same folder was open in 2 windows, it could take the newer one. When another window's folder contained the `cwd` more narrowly than the own window's folder, it could take that window. Clients started from a terminal are still routed by working directory. Context: [#28](https://github.com/thimo/vscode-integrated-browser-mcp/pull/28).
+
 ## [0.9.3] — 2026-11-28
 
 Contributed by [@d8xa](https://github.com/d8xa) (#27). Thanks!
