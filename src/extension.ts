@@ -95,6 +95,15 @@ function migratedGet<T>(key: string, def: T): T {
 }
 
 /**
+ * The Node executable for MCP clients inside VS Code. Read from user settings only:
+ * a workspace must not choose a command that MCP clients execute.
+ */
+function nodePath(): string | undefined {
+	const value = vscode.workspace.getConfiguration('integratedBrowserMcp').inspect<string>('nodePath')?.globalValue;
+	return value?.trim() || undefined;
+}
+
+/**
  * Adopt every browser tab VS Code currently has open. Used at startup and
  * whenever access is widened; `adoptBrowserTab` is idempotent, so tabs already
  * tracked are left alone.
@@ -195,6 +204,9 @@ export function activate(context: vscode.ExtensionContext) {
 			if (event.affectsConfiguration('integratedBrowserMcp.allowAllExistingTabs')) {
 				adoptOpenBrowserTabs();
 				adoptExistingDebugSession();
+			}
+			if (event.affectsConfiguration('integratedBrowserMcp.nodePath')) {
+				mcpDidChange?.fire();
 			}
 		}),
 	);
@@ -586,7 +598,7 @@ function registerMcpProvider(context: vscode.ExtensionContext): void {
 					// and the newest instance wins. With several windows open that
 					// silently drives another window's browser, and scopes download
 					// paths against that window's workspace.
-					new vscode.McpStdioServerDefinition('Integrated Browser', 'node', [STABLE_SERVER], endpointEnv()),
+					new vscode.McpStdioServerDefinition('Integrated Browser', nodePath() ?? 'node', [STABLE_SERVER], endpointEnv()),
 				],
 			}),
 		);
@@ -696,17 +708,13 @@ async function configureClaude(): Promise<void> {
 
 		const mcpServers = (config.mcpServers ?? {}) as Record<string, unknown>;
 
-		const desired = { command: 'node', args: [STABLE_SERVER] };
-		const existing = mcpServers[MCP_KEY] as { command?: string; args?: string[]; env?: unknown } | undefined;
-		if (existing?.command === desired.command
-			&& existing?.args?.[0] === desired.args[0]
-			&& existing?.args?.length === 1
-			&& !existing.env) {
+		// An existing entry is the user's, e.g. with the absolute path of a Node binary.
+		if (mcpServers[MCP_KEY] !== undefined) {
 			log.appendLine('[MCP] Claude already configured');
 			return;
 		}
 
-		mcpServers[MCP_KEY] = desired;
+		mcpServers[MCP_KEY] = { command: 'node', args: [STABLE_SERVER] };
 		config.mcpServers = mcpServers;
 
 		// Atomic write: stage to a tmp file in the same directory, then

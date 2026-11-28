@@ -28,7 +28,10 @@ The extension uses VS Code's built-in `editor-browser` and the Chrome DevTools P
 2. The bridge starts automatically. Agents reach it over a unix socket (named pipe on Windows) at `~/.integrated-browser-mcp/sockets/` — set `integratedBrowserMcp.transport` to `tcp` for the classic `localhost:3788` port instead
 3. For Claude Code: the MCP server is auto-configured in `~/.claude.json` on first activation
 4. For Codex: if the Codex CLI is available, the MCP server is added to the Codex configuration
-5. The browser launches lazily on the first request — no browser tab until you need one
+5. If `node` is not on your MCP client's PATH (for example with nvm, asdf or a conda env), use the absolute path of the Node binary instead:
+   - Claude Code and Codex: change `command` of the `integrated-browser-mcp` entry in their config. The extension does not overwrite an existing entry.
+   - MCP clients inside VS Code: set `integratedBrowserMcp.nodePath`.
+6. The browser launches lazily on the first request — no browser tab until you need one
 
 ### Usage with Claude Code
 

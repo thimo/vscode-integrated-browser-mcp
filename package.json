@@ -166,6 +166,13 @@
           ],
           "description": "Which browser type to launch for automation"
         },
+        "integratedBrowserMcp.nodePath": {
+          "order": 8,
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Node.js executable that MCP clients inside VS Code use to start the MCP server. Leave empty to use `node` from VS Code's PATH. Set an absolute path when Node is not on that PATH, for example when it comes from nvm, asdf or a conda environment. For Claude Code and Codex, change the command in their own config instead."
+        },
         "integratedBrowserMcp.enforceSharing": {
           "type": "boolean",
           "deprecationMessage": "Replaced by integratedBrowserMcp.allowAllExistingTabs, which states the same choice inverted. An explicit false here still applies, as allowAllExistingTabs: true."
