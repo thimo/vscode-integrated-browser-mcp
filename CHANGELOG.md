@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+Contributed by [@d8xa](https://github.com/d8xa) (#27). Thanks!
+
 ### Added
 - **New setting `integratedBrowserMcp.nodePath`.** It sets the Node binary that MCP clients inside VS Code start the MCP server with, for when `node` is not on VS Code's PATH (for example with nvm, asdf or a conda env).
 
