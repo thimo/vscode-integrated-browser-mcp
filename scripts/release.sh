@@ -264,6 +264,6 @@ cat <<EOF
 ==> Done
 
   Marketplace:  https://marketplace.visualstudio.com/items?itemName=thimo.integrated-browser-mcp
-  GitHub:       https://github.com/thimo/integrated-browser-mcp/releases/tag/v$VERSION
+  GitHub:       https://github.com/thimo/vscode-integrated-browser-mcp/releases/tag/v$VERSION
 
 EOF
