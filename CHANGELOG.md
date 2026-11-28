@@ -8,12 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
-- **New setting `integratedBrowserMcp.nodePath`**.  
-It sets the Node binary that MCP clients inside VS Code start the MCP server with, for when `node` is not on VS Code's PATH (for example with nvm, asdf or a conda env).
+- **New setting `integratedBrowserMcp.nodePath`.** It sets the Node binary that MCP clients inside VS Code start the MCP server with, for when `node` is not on VS Code's PATH (for example with nvm, asdf or a conda env).
 
 ### Changed
-- **An existing MCP server entry in `~/.claude.json` is no longer overwritten**.  
-The extension adds the entry when it is missing and leaves an existing one alone, as it already did for Codex. The extension registers the server, and the entry is then the user's to configure, for example with the absolute path of a Node binary. Previously, a hand-edited entry was reset to `node` on every start.
+- **An existing MCP server entry in `~/.claude.json` is no longer overwritten.** The extension adds the entry when it is missing and leaves an existing one alone, as it already did for Codex. A hand-edited entry, for example one with the absolute path of a Node binary, was previously reset to `node` on every start.
 
 ## [0.9.2] — 2026-11-21
 
