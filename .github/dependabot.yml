@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # Opens a PR to update an action's pinned SHA when the action has a new release.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
