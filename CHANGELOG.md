@@ -5,6 +5,13 @@ All notable changes to the Integrated Browser MCP extension are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+Contributed by [@devbartwagner](https://github.com/devbartwagner) (#29). Thanks!
+
+### Added
+- **`browser_click` / `POST /click` can right-click.** The new optional `button` parameter takes `left` (default) or `right`. A right click sends real mouse input with button 2, so the page receives trusted `mousedown`, `contextmenu` and `mouseup` events and can open its own context menu. On a page without its own menu, VS Code's browser menu opens and stays open until the next click. `script: true` cannot right-click and returns an error when combined with `button: "right"`.
+
 ## [0.9.3] — 2026-11-28
 
 Contributed by [@d8xa](https://github.com/d8xa) (#27). Thanks!
