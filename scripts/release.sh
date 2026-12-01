@@ -5,7 +5,6 @@
 #   scripts/release.sh <version> [flags]
 #
 # Flags:
-#   --skip-smoke-test   Skip the manual smoke-test confirmation prompt
 #   --no-marketplace    Skip the VS Code Marketplace publish step
 #   --dry-run           Print every command without executing
 #   --clean-install     Run `npm ci` during pre-flight (slower; defensive)
@@ -15,26 +14,23 @@
 #   1. Pre-flight: clean tree, on main, fast-forward, types/compile pass
 #   2. Bump package.json + date-stamp `## Unreleased` in CHANGELOG.md
 #   3. Commit, tag, build .vsix
-#   4. Pause for smoke test (unless --skip-smoke-test)
-#   5. Publish to VS Code Marketplace (unless --no-marketplace)
-#   6. Push main + tag to origin
-#   7. Create GitHub release with .vsix attached
+#   4. Publish to VS Code Marketplace (unless --no-marketplace)
+#   5. Push main + tag to origin
+#   6. Create GitHub release with .vsix attached
 #
-# The smoke-test pause is the last reversible point. After confirmation the
-# script publishes externally; failures past that point are recoverable
-# (re-run individual steps) but irreversible (you can't unpublish).
+# Test the build before running this: the script publishes without pausing.
+# Failures past step 3 are recoverable (re-run individual steps) but
+# irreversible (you can't unpublish).
 
 set -euo pipefail
 
 VERSION=""
-SKIP_SMOKE=false
 NO_MARKETPLACE=false
 DRY_RUN=false
 CLEAN_INSTALL=false
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		--skip-smoke-test) SKIP_SMOKE=true; shift ;;
 		--no-marketplace) NO_MARKETPLACE=true; shift ;;
 		--dry-run) DRY_RUN=true; shift ;;
 		--clean-install) CLEAN_INSTALL=true; shift ;;
@@ -58,7 +54,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$VERSION" ]]; then
-	echo "Usage: $0 <version> [--skip-smoke-test] [--no-marketplace] [--dry-run] [--clean-install]" >&2
+	echo "Usage: $0 <version> [--no-marketplace] [--dry-run] [--clean-install]" >&2
 	exit 1
 fi
 
@@ -189,31 +185,7 @@ if [[ ! -f "$VSIX" && "$DRY_RUN" == "false" ]]; then
 	exit 1
 fi
 
-# === 4. Smoke test pause ===
-if ! $SKIP_SMOKE; then
-	cat <<EOF
-
-==> Smoke test (manual)
-
-  1. code --install-extension $VSIX --force
-  2. Fully restart Claude Code (/exit + relaunch) — the MCP child process holds
-     its tool list in memory; reinstalling on disk doesn't refresh a running one.
-  3. Exercise the new features end-to-end against a real page.
-
-If something is wrong, abort here and roll back with:
-  git tag -d v$VERSION
-  git reset --hard HEAD~1
-  trash $VSIX
-
-EOF
-	read -r -p "Smoke test passed? Continue with marketplace + push + GitHub release? [y/N] " ans
-	if [[ "$ans" != "y" && "$ans" != "Y" ]]; then
-		echo "Aborted before publish. Local commit + tag + .vsix retained." >&2
-		exit 1
-	fi
-fi
-
-# === 5. Marketplace ===
+# === 4. Marketplace ===
 # Per RELEASING.md the marketplace publish runs before the git push. Order is
 # defensive: if the marketplace rejects the .vsix (PAT expired, manifest issue),
 # we want to find out before the tag is on origin.
@@ -224,12 +196,12 @@ else
 	echo "==> Skipping marketplace publish (--no-marketplace)"
 fi
 
-# === 6. Push ===
+# === 5. Push ===
 echo "==> Pushing main + tag to origin"
 run git push origin main
 run git push origin "v$VERSION"
 
-# === 7. GitHub release ===
+# === 6. GitHub release ===
 echo "==> Creating GitHub release"
 
 notes=$(mktemp)

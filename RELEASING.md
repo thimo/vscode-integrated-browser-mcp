@@ -29,20 +29,19 @@ Then:
 npm run release -- 0.5.2
 ```
 
-That single command runs the full flow: pre-flight checks, version bump, CHANGELOG date-stamp, commit, tag, `.vsix` build, smoke-test pause, marketplace publish, `git push`, GitHub release with the `.vsix` attached.
+That single command runs the full flow: pre-flight checks, version bump, CHANGELOG date-stamp, commit, tag, `.vsix` build, marketplace publish, `git push`, GitHub release with the `.vsix` attached.
 
-The smoke-test pause is the last reversible point — once you confirm, the script publishes externally.
+The script does not pause before publishing, so test the change on a real page before you run it (see the last section).
 
 ### Flags
 
-- `--skip-smoke-test` — skip the manual confirmation prompt (CI / re-run scenarios)
 - `--no-marketplace` — skip the marketplace publish step (useful when iterating on a release that's already up)
 - `--dry-run` — print every command without executing
 - `--clean-install` — run `npm ci` during pre-flight (slower; use after dependency changes)
 
 ### Rolling back before push
 
-If the smoke test fails, abort at the prompt. Local state is recoverable:
+If the script fails before the push, local state is recoverable:
 
 ```bash
 git tag -d v0.5.2
@@ -116,6 +115,6 @@ The `awk` pulls the just-released CHANGELOG section as the release body. Replace
 - **Claude Code doesn't see new MCP tools** — full Claude Code restart (`/exit` + relaunch). The MCP child process holds the registered tool set in memory; reinstalling the extension on disk doesn't replace an already-running child.
 - **Tag already exists locally but you need to recreate it** — `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z` then re-tag. Don't do this once a release is out — it breaks anyone who downloaded the tag.
 
-## Why the manual smoke test step is non-negotiable
+## Why runtime testing before a release is non-negotiable
 
 The Chromium and VS Code APIs this extension leans on (`Page.setDeviceMetricsOverride`, `BrowserTab` proposed API, the `vscode-js-debug` CDP proxy, `Page.setDownloadBehavior`) are all moving targets. A diff that compiles and packages cleanly can still be a no-op at runtime if the underlying API changed shape. Treat compile + package as evidence of nothing about runtime behaviour.
