@@ -310,6 +310,7 @@
     "publish:marketplace": "vsce publish --allow-proposed-apis browser",
     "release": "scripts/release.sh",
     "test:unit": "node tests/unit.mjs && node tests/codex.mjs",
+    "test:smoke": "node tests/mcp-smoke.mjs",
     "pretest": "npm run package"
   },
   "dependencies": {

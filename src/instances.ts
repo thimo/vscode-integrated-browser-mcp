@@ -1,18 +1,21 @@
 /**
  * Which window's bridge a call goes to.
  *
- * Every VS Code window registers a JSON file in `~/.integrated-browser-mcp/instances/`
+ * Every VS Code window is registered as a JSON file in `~/.integrated-browser-mcp/instances/`
  * describing where its bridge listens and which workspace it has open. The MCP
  * server runs outside all of them, so it has to work out which one the caller
- * meant — normally from its own working directory, which for a CLI client is
- * the project the user is in.
+ * meant. Normally a caller that is started by a window's extension host, means that window.
+ * A CLI client usually means the window that has the client's project open.
  *
  * Split out of mcp-server.ts so the selection rules can be unit-tested: that
  * module opens a stdio transport on import.
  */
+import { execFile } from 'child_process';
+import type { ExecFileException } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { promisify } from 'util';
 
 export const INSTANCES_DIR = path.join(os.homedir(), '.integrated-browser-mcp', 'instances');
 
@@ -35,7 +38,7 @@ export interface Endpoint {
  * How the target was chosen. `fallback` is the one worth reporting: nothing
  * matched the caller's directory, so we picked a window on age alone.
  */
-export type MatchKind = 'env' | 'cwd' | 'fallback' | 'default';
+export type MatchKind = 'env' | 'process' | 'cwd' | 'fallback' | 'default';
 
 export interface Resolution {
 	/** Endpoints to try, in order. */
@@ -100,6 +103,95 @@ const NATIVE: PathRules = {
 	caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
 	realpath: p => fs.realpathSync.native(p),
 };
+
+/**
+ * Walks a process table upward from `start`, and returns each PID on the way with
+ * its creation time in ms since the epoch, when the table has one. The table
+ * has one `pid ppid [created]` line per process. The walk stops at any of these:
+ * - PID 1
+ * - PID missing from the table
+ * - PID that was already seen
+ * - parent created after its child (Windows keeps a parent PID after the parent exits, so that PID can belong to an unrelated, newer process.)
+ */
+export function parentChain(table: string, start: number): Map<number, number | undefined> {
+	const procs = new Map<number, { ppid: number; created?: number }>();
+	for (const line of table.split('\n')) {
+		const [pid, ppid, created] = line.trim().split(/\s+/).map(Number);
+		if (Number.isInteger(pid) && Number.isInteger(ppid)) procs.set(pid, { ppid, created: Number.isFinite(created) ? created : undefined });
+	}
+	const chain = new Map<number, number | undefined>();
+	for (let pid = start; pid > 1 && !chain.has(pid);) {
+		const proc = procs.get(pid);
+		if (!proc) break;
+		chain.set(pid, proc.created);
+		const parent = procs.get(proc.ppid);
+		if (proc.created !== undefined && parent?.created !== undefined && parent.created > proc.created) break;
+		pid = proc.ppid;
+	}
+	return chain;
+}
+
+/** Converts a `ps` elapsed time (`[[dd-]hh:]mm:ss`) to ms. */
+export function elapsedMs(etime: string): number {
+	const [days, clock] = etime.includes('-') ? etime.split('-') : ['0', etime];
+	const seconds = clock.split(':').map(Number).reduce((total, part) => total * 60 + part, 0);
+	return (Number(days) * 86_400 + seconds) * 1000;
+}
+
+// One line per process: PID, parent PID, and, when Windows reports one, the creation time in ms since the epoch.
+const WINDOWS_PROCESS_TABLE = 'Get-CimInstance Win32_Process | ForEach-Object { '
+	+ 'if ($_.CreationDate) { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" } '
+	+ 'else { "$($_.ProcessId) $($_.ParentProcessId)" } }';
+
+const execFileAsync = promisify(execFile);
+
+/** Runs a command without blocking the server, and returns its stdout. */
+async function run(file: string, args: string[], timeout: number): Promise<string> {
+	const running = execFileAsync(file, args, { encoding: 'utf-8', timeout, windowsHide: true });
+	// `execFile` leaves stdin open, and PowerShell can wait for it to close.
+	running.child.stdin?.end();
+	return (await running).stdout;
+}
+
+async function readAncestors(): Promise<ReadonlyMap<number, number | undefined>> {
+	// Taken before the read, because the PID changes if the parent exits in the meantime.
+	const parent = process.ppid;
+	try {
+		let table: string;
+		if (process.platform === 'win32') {
+			table = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_TABLE], 10_000);
+		} else {
+			const now = Date.now();
+			table = (await run('ps', ['-A', '-o', 'pid=,ppid=,etime='], 2000))
+				.split('\n')
+				.map(line => {
+					const [pid, ppid, etime] = line.trim().split(/\s+/);
+					return etime ? `${pid} ${ppid} ${now - elapsedMs(etime)}` : line;
+				})
+				.join('\n');
+		}
+		return parentChain(table, parent);
+	} catch (err) {
+		// `killed` is set on a timeout, which the message does not mention.
+		const { killed, message } = err as ExecFileException;
+		// Stdout carries the MCP protocol, so the reason goes to stderr, which MCP clients log.
+		console.error(`Could not read the process table, so routing falls back to the working directory: ${killed ? 'timed out' : message}`);
+		return new Map();
+	}
+}
+
+let ancestorCache: Promise<ReadonlyMap<number, number | undefined>> | undefined;
+
+/**
+ * Reads the process table once and walks it upward from this process's parent.
+ * Uses Powershell for Windows; otherwise `ps`. The first call starts the read,
+ * and every call returns the same promise, which never rejects.
+ * @returns Each ancestor's PID with its creation time, as {@linkcode parentChain} does. Empty if the process table cannot be read.
+ */
+export function ancestors(): Promise<ReadonlyMap<number, number | undefined>> {
+	// The chain only changes when a parent exits, and that ends this session anyway.
+	return ancestorCache ??= readAncestors();
+}
 
 /** Newest `startedAt` first. */
 const newestFirst = (a: Instance, b: Instance) => (b.startedAt ?? '').localeCompare(a.startedAt ?? '');
@@ -190,8 +282,21 @@ export function selectInstance(instances: Instance[], cwd: string, rules: PathRu
 	return { instance: null, match: 'default' };
 }
 
+/** Rejects an instance file left over from an earlier process with the same PID. */
+function writtenAfterStart(instance: Instance, created: number | undefined): boolean {
+	// An unknown creation time passes. Using 2s of slack to cover the 1s resolution of `ps`.
+	return created === undefined || Date.parse(instance.startedAt) >= created - 2000;
+}
+
 /**
  * Resolve how to reach the bridge, and record how that choice was made.
+ * The window is chosen in this order:
+ * 1. an endpoint pinned via `BROWSER_BRIDGE_SOCKET` / `BROWSER_BRIDGE_PORT`
+ * 2. the window whose extension host started this server
+ * 3. the window whose workspace contains `cwd`
+ * 4. the newest window
+ * 5. the default port
+ *
  * A unix socket / named pipe is preferred (no listening port at all); TCP
  * remains for instances that could not create one, and for the explicit
  * BROWSER_BRIDGE_PORT override.
@@ -204,9 +309,10 @@ export function resolveTarget(
 	env: Record<string, string | undefined>,
 	cwd: string,
 	instances: Instance[],
+	ancestors: ReadonlyMap<number, number | undefined> = new Map(),
 	defaultPort = 3788,
 ): Resolution {
-	// Env override takes priority (VS Code-hosted clients, manual config,
+	// 1. Env override takes priority (VS Code-hosted clients, manual config,
 	// cross-boundary setups where the MCP server and extension host do not
 	// share a filesystem). Socket first, matching the socket-preferred policy
 	// everywhere else. The instance is looked up anyway: it names the window,
@@ -222,7 +328,14 @@ export function resolveTarget(
 		return { endpoints: [{ port: envPort }], match: 'env', instance: pinned, liveCount: instances.length, cwd };
 	}
 
-	const { instance, match } = selectInstance(instances, cwd);
+	// 2. The window whose extension host started this server.
+	const own = instances
+		.filter(i => ancestors.has(i.pid) && writtenAfterStart(i, ancestors.get(i.pid)))
+		.sort(newestFirst)[0];
+	// 3. and 4. The window whose workspace contains `cwd`, else the newest window.
+	const { instance, match }: { instance: Instance | null; match: MatchKind } = own
+		? { instance: own, match: 'process' }
+		: selectInstance(instances, cwd);
 	if (instance) {
 		// A discovered instance is authoritative: try exactly what it published
 		// and let a failure surface. Appending the default port here would let a
@@ -234,7 +347,7 @@ export function resolveTarget(
 		if (instance.port) endpoints.push({ port: instance.port });
 		if (endpoints.length) return { endpoints, match, instance, liveCount: instances.length, cwd };
 	}
-	// Nothing discovered: fall back to the lowest port the extension binds, which
+	// 5. Nothing discovered: fall back to the lowest port the extension binds, which
 	// also covers the version-skew case where an older extension is on TCP and
 	// never wrote a socket path.
 	return { endpoints: [{ port: defaultPort }], match: 'default', instance: null, liveCount: instances.length, cwd };

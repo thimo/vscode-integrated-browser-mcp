@@ -6,7 +6,7 @@ import path from 'node:path';
 import esbuild from 'esbuild';
 
 if (process.platform === 'win32') {
-	console.log('Codex MCP registration checks require a POSIX test executable');
+	console.log('Skipped: Codex MCP registration checks require a POSIX test executable');
 	process.exit(0);
 }
 

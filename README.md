@@ -163,14 +163,17 @@ Each VS Code window gets its own browser and its own bridge endpoint — a per-w
 
 When Claude Code calls a browser tool, the MCP server needs to know which VS Code window to talk to. It resolves this automatically:
 
-1. Each VS Code window registers itself at `~/.integrated-browser-mcp/instances/<hash>.json` with its endpoint (socket path or port), workspace path, and PID
+1. Each VS Code window is registered at `~/.integrated-browser-mcp/instances/<hash>.json` with its endpoint (socket path or port), workspace path, and the PID of its extension host
 2. The MCP server reads all instance files and filters out dead processes
-3. It matches `process.cwd()` (Claude Code's working directory) against registered workspace paths — deepest match wins
-4. If no workspace matches, it falls back to the most recently started instance — and says so, see below
+3. If a window's extension host is among the parent processes of the MCP server, that window started the session, and it wins
+4. Otherwise it matches `process.cwd()` (Claude Code's working directory) against registered workspace paths — deepest match wins
+5. If no workspace matches, it falls back to the most recently started instance — and says so, see below
 
-This means when you run Claude Code inside a VS Code terminal, it automatically connects to the browser in **that** VS Code window.
+This means:
+- the Claude Code extension connects to the browser in the same window where the Claude Code session runs.
+- Claude Code run from a VS Code terminal connects to the browser in **that** VS Code window.
 
-When step 4 does the choosing and more than one window is running a bridge, the target is a guess: the agent is driving a browser in a window you may not be looking at. `browser_navigate` and `browser_tab_open` return a `Bridge note:` line in that case, so the agent can tell you where the tab actually opened instead of reporting a bare success. `browser_status` always reports the resolved target:
+When step 5 does the choosing and more than one window is running a bridge, the target is a guess: the agent is driving a browser in a window you may not be looking at. `browser_navigate` and `browser_tab_open` return a `Bridge note:` line in that case, so the agent can tell you where the tab actually opened instead of reporting a bare success. `browser_status` always reports the resolved target:
 
 ```json
 "bridge": {
@@ -183,7 +186,17 @@ When step 4 does the choosing and more than one window is running a bridge, the 
 }
 ```
 
-`matchedBy` is `cwd` (matched your working directory), `env` (pinned via `BROWSER_BRIDGE_SOCKET` / `BROWSER_BRIDGE_PORT`), `fallback` (newest window, nothing matched), or `default` (no instance registered at all — trying port 3788). Anything other than `cwd` or `env` with several windows open means: open this folder in a VS Code window with the extension active.
+`matchedBy` reflects how the MCP server chose the window:
+- `env`: pinned via `BROWSER_BRIDGE_SOCKET` / `BROWSER_BRIDGE_PORT` (see [Manual override](#manual-override))
+- `process`: started from that window's extension host
+- `cwd`: matched your working directory
+- `fallback`: newest window, nothing matched
+- `default`: no instance registered at all, trying port 3788
+
+If `matchedBy` is `fallback` while several windows run a bridge, the window was a guess. To avoid guessing, either:
+
+- Open the client's working folder in the intended VS Code window, and make sure the bridge is running in that window. Subsequent calls then match by `cwd`.
+- Or pin the window (see [Manual override](#manual-override)).
 
 ### Manual override
 

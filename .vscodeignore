@@ -24,3 +24,4 @@ tmp/**
 tests/**
 RELEASING.md
 scripts/**
+.github/**

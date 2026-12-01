@@ -12,9 +12,11 @@
  * `vscode-test` — none of this needs an extension host.
  */
 import * as esbuild from 'esbuild';
+import { execFileSync } from 'child_process';
 import { createRequire } from 'module';
 import zlib from 'zlib';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 
@@ -418,7 +420,7 @@ const section = name => console.log(`\n${name}`);
 // -------------------------------------------------------------- instances
 {
 	section('instance selection — which VS Code window a call is routed to');
-	const { selectInstance, isInsideWorkspace, resolveTarget, foreignWindowNote, readInstances } = await load('src/instances.ts');
+	const { selectInstance, isInsideWorkspace, resolveTarget, foreignWindowNote, readInstances, parentChain, elapsedMs } = await load('src/instances.ts');
 	const inst = (workspace, extra = {}) => ({ workspace, pid: 1, startedAt: '2026-01-01T00:00:00.000Z', port: 3788, ...extra });
 
 	const natrium = inst('/Users/x/src/electrolyte-natrium', { port: 3792, startedAt: '2026-08-18T10:01:00.000Z' });
@@ -506,6 +508,58 @@ const section = name => console.log(`\n${name}`);
 	// because 3788 is a different workspace's bridge in a multi-window setup.
 	eq('discovered socket only', resolveTarget({}, '/Users/x/src/pottagold', [socketInst, energica]).endpoints, [{ socketPath: '/tmp/a.sock' }]);
 	eq('nothing discovered uses the default port', resolveTarget({}, '/Users/x/src', []).endpoints, [{ port: 3788 }]);
+
+	// resolveTarget: a window whose extension host started this session wins over the cwd.
+	const host = inst('', { pid: 500, port: 3793, startedAt: '2026-08-18T11:00:00.000Z' });
+	const chain = (...pids) => new Map(pids.map(pid => [pid, undefined]));
+	eq('an ancestor extension host wins over a cwd match', resolveTarget({}, '/Users/x/src/energica-tool', [energica, host], chain(40, 500)).instance.port, 3793);
+	eq('and says so', resolveTarget({}, '/Users/x/src/energica-tool', [energica, host], chain(500)).match, 'process');
+	eq('an env pin still wins over a process match', resolveTarget(pinned, '/Users/x/elsewhere', [socketInst, host], chain(500)).match, 'env');
+	eq('no ancestor among the windows routes by cwd', resolveTarget({}, '/Users/x/src/energica-tool', [energica, host], chain(40)).match, 'cwd');
+	// The own window wins where the cwd match or the newest window would pick another one.
+	const newer = inst('/Users/x/other', { pid: 600, port: 3800, startedAt: '2026-08-19T09:00:00.000Z' });
+	eq('own window without a folder wins over the newest window', resolveTarget({}, '/Users/x/elsewhere', [host, newer], chain(500)).instance.port, 3793);
+	const olderSame = inst('/Users/x/src/energica-tool', { pid: 501, port: 3801, startedAt: '2026-08-16T09:00:00.000Z' });
+	eq('same folder in 2 windows: the own, older window wins', resolveTarget({}, '/Users/x/src/energica-tool', [olderSame, energica], chain(501)).instance.port, 3801);
+	const parentFolder = inst('/Users/x/src', { pid: 502, port: 3803 });
+	eq('own window wins over a window whose folder contains the cwd more narrowly', resolveTarget({}, '/Users/x/src/energica-tool', [parentFolder, energica], chain(502)).instance.port, 3803);
+	// A crashed window's file whose PID a newer process reuses: its bridge started before that process.
+	const hostStart = Date.parse('2026-08-18T10:59:50.000Z');
+	eq('a file written after the process started matches', resolveTarget({}, '/Users/x/elsewhere', [host], new Map([[500, hostStart]])).match, 'process');
+	eq('a file older than the process is skipped', resolveTarget({}, '/Users/x/src/energica-tool', [energica, host], new Map([[500, Date.parse('2026-08-18T12:00:00.000Z')]])).match, 'cwd');
+
+	// parentChain: walk the process table upward from the parent.
+	const ps = '    1     0\n  300     1\n  500   300\n  700   500\n  800   700\n  999   999\n';
+	eq('collects every ancestor up to PID 1', [...parentChain(ps, 800).keys()], [800, 700, 500, 300]);
+	eq('stops on a cycle', [...parentChain(ps, 999).keys()], [999]);
+	eq('a PID missing from the table has no chain', [...parentChain(ps, 4242).keys()], []);
+	// Windows: a parent created after its child is a reused PID, not the parent.
+	const win32 = '4 0 100\n600 4 200\n610 600 300\n620 610 250\n';
+	eq('follows parents created earlier, with their creation times', [...parentChain(win32, 610)], [[610, 300], [600, 200], [4, 100]]);
+	eq('stops at a parent created later', [...parentChain(win32, 620).keys()], [620]);
+	eq('elapsed mm:ss', elapsedMs('05:07'), 307_000);
+	eq('elapsed dd-hh:mm:ss', elapsedMs('2-03:04:05'), (2 * 86_400 + 3 * 3600 + 4 * 60 + 5) * 1000);
+
+	// ancestors() reads the real process table: `ps` on macOS and Linux, PowerShell on Windows.
+	// A parent process waits 2.5s, so that its age stands out from the 1s resolution of `ps`,
+	// then runs ancestors() in a child and reports its own PID and start time with the chain.
+	const ancestorsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ibm-ancestors-'));
+	const bundle = path.join(ancestorsDir, 'instances.cjs');
+	await esbuild.build({ entryPoints: ['src/instances.ts'], bundle: true, platform: 'node', format: 'cjs', outfile: bundle, logLevel: 'silent' });
+	const parentScript = path.join(ancestorsDir, 'parent.cjs');
+	fs.writeFileSync(parentScript, `
+		const { execFileSync } = require('child_process');
+		const started = Date.now() - process.uptime() * 1000;
+		const child = 'require(process.argv[1]).ancestors().then(chain => console.log(JSON.stringify([...chain])))';
+		setTimeout(() => {
+			const chain = execFileSync(process.execPath, ['-e', child, process.argv[2]], { encoding: 'utf-8' });
+			console.log(JSON.stringify({ pid: process.pid, started, chain: JSON.parse(chain) }));
+		}, 2500);
+	`);
+	const parent = JSON.parse(execFileSync(process.execPath, [parentScript, bundle], { encoding: 'utf-8' }));
+	const parentCreated = new Map(parent.chain).get(parent.pid);
+	eq('the chain of a child process contains its parent', new Map(parent.chain).has(parent.pid), true);
+	eq('with the creation time of the parent', Math.abs(parentCreated - parent.started) < 1500, true);
 
 	// The note: only when the choice was genuinely ambiguous.
 	const ambiguous = resolveTarget({}, '/Users/x/src/electrolyte-natrium', [magnesium, energica]);
@@ -726,6 +780,49 @@ const section = name => console.log(`\n${name}`);
 		emit(tab, 'Browser.downloadProgress', { guid: 'g1', state: 'completed', totalBytes: 10, receivedBytes: 10 });
 		eq('Page.* + Browser.* announce one download once', tab.downloads.length, 1);
 		eq('the single entry receives progress', tab.downloads[0].state, 'completed');
+	}
+}
+
+// ------------------------------------------------------ http-server: endpoint
+{
+	section('bridge endpoint — the bridge answers over its platform transport (unix socket / named pipe)');
+	const { socketPathFor, ensureSocketsDir } = await load('src/extension.ts');
+	const { BridgeServer } = await load('src/http-server.ts');
+	await ensureSocketsDir();
+	const socketPath = socketPathFor(`unit-test-${process.pid}`);
+	const server = new BridgeServer({}, { appendLine() {} });
+	await server.startOnSocket(socketPath);
+	try {
+		const status = await new Promise((resolve, reject) => {
+			const req = http.get({ socketPath, path: '/unit-test', timeout: 5000 }, res => { res.resume(); resolve(res.statusCode); });
+			req.on('timeout', () => req.destroy(new Error('no response within 5s')));
+			req.on('error', reject);
+		});
+		eq('a request over the endpoint gets an HTTP response', status, 404);
+	} finally {
+		await server.stop();
+	}
+}
+
+// ------------------------------------------------------------------ manifest
+{
+	section('manifest — every contributed command is registered and every setting is read');
+	const manifest = JSON.parse(fs.readFileSync('package.json', 'utf-8'));
+	const source = fs.readdirSync('src')
+		.filter(file => file.endsWith('.ts'))
+		.map(file => fs.readFileSync(path.join('src', file), 'utf-8'))
+		.join('\n');
+	// extension.ts registers each command through `registerCmd('<name>', …)`, under both namespaces.
+	for (const { command } of manifest.contributes.commands) {
+		const name = command.slice(command.indexOf('.') + 1);
+		eq(`command ${command} is registered`, source.includes(`registerCmd('${name}'`) || source.includes(`registerCommand('${command}'`), true);
+	}
+	// A setting is read with `get`, `inspect` or `migratedGet`: by its full key, or by its
+	// short key on a configuration scoped to the namespace.
+	for (const key of [manifest.contributes.configuration].flat().flatMap(c => Object.keys(c.properties ?? {}))) {
+		const name = key.slice(key.indexOf('.') + 1);
+		const read = new RegExp(`\\b(get|inspect|migratedGet)(<[^>]*>)?\\('(${key}|${name})'`);
+		eq(`setting ${key} is read`, read.test(source), true);
 	}
 }
 

@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as http from 'http';
 import * as crypto from 'crypto';
-import { describeEndpoint, foreignWindowNote, isInsideWorkspace, readInstances, resolveTarget } from './instances';
+import { ancestors, describeEndpoint, foreignWindowNote, isInsideWorkspace, readInstances, resolveTarget } from './instances';
 import type { Instance, Resolution } from './instances';
 
 // Replaced at build time by esbuild's `define` (see esbuild.js). Keeps
@@ -26,8 +26,10 @@ const CLIENT_ID = 'client-' + crypto.randomBytes(6).toString('hex');
  * Which VS Code window this process talks to, and how that was decided. See
  * `instances.ts` — the rules live there so they can be unit-tested.
  */
-function resolveBridge(): Resolution {
-	return resolveTarget(process.env, process.cwd(), readInstances());
+async function resolveBridge(): Promise<Resolution> {
+	// Awaited first, so that the instances are not outdated by the time they are used.
+	const chain = await ancestors();
+	return resolveTarget(process.env, process.cwd(), readInstances(), chain);
 }
 
 /**
@@ -42,8 +44,8 @@ let lastResolution: Resolution | null = null;
  * markdown output). Same resolution the request itself uses, so a path can
  * never be scoped against a window other than the one being driven.
  */
-function discoverInstance(): Instance | null {
-	return resolveBridge().instance;
+async function discoverInstance(): Promise<Instance | null> {
+	return (await resolveBridge()).instance;
 }
 
 /**
@@ -88,7 +90,7 @@ function requestOne(endpoint: { socketPath?: string; port?: number }, urlPath: s
 /** Try each candidate endpoint in order; report the first success. */
 async function httpRequest(urlPath: string, method: string, body?: string): Promise<string> {
 	let lastError: unknown;
-	const target = resolveBridge();
+	const target = await resolveBridge();
 	lastResolution = target;
 	for (const endpoint of target.endpoints) {
 		try {
@@ -384,7 +386,7 @@ server.tool(
 			// it, allowing for drive-letter case and symlinks (isInsideWorkspace).
 			// A symlink inside the workspace that escapes it is still accepted —
 			// documented above instead.
-			const instance = discoverInstance();
+			const instance = await discoverInstance();
 			if (!instance?.workspace) {
 				return { content: [{ type: 'text' as const, text: `Error: outputPath requires an open workspace folder` }], isError: true };
 			}
@@ -514,7 +516,7 @@ server.tool(
 		const effectiveBehavior = behavior ?? 'allow';
 		let resolvedPath: string | undefined;
 		if (effectiveBehavior === 'allow' || effectiveBehavior === 'allowAndName') {
-			const instance = discoverInstance();
+			const instance = await discoverInstance();
 			if (!instance?.workspace) {
 				return { content: [{ type: 'text' as const, text: `Error: download path requires an open workspace folder` }], isError: true };
 			}
@@ -639,24 +641,27 @@ function releaseClient(): Promise<void> {
 	return new Promise(resolve => {
 		let settled = false;
 		const done = () => { if (!settled) { settled = true; resolve(); } };
-		try {
-			// The endpoint that last answered, not just the first candidate:
-			// on a socket→TCP fallback the first one is the dead one.
-			const endpoint = lastResolution?.used ?? resolveBridge().endpoints[0];
-			if (!endpoint) { done(); return; }
-			const options: http.RequestOptions = endpoint.socketPath
-				? { socketPath: endpoint.socketPath, path: '/client/release', method: 'POST', timeout: RELEASE_TIMEOUT_MS, headers: { 'X-Bridge-Client': CLIENT_ID } }
-				: { host: '127.0.0.1', port: endpoint.port, path: '/client/release', method: 'POST', timeout: RELEASE_TIMEOUT_MS, headers: { 'X-Bridge-Client': CLIENT_ID } };
-			const req = http.request(options, res => { res.resume(); res.on('end', done); res.on('error', done); });
-			req.on('timeout', () => { req.destroy(); done(); });
-			req.on('error', done);
-			req.end();
-			// Belt-and-braces: the socket-level timeout above should fire first,
-			// but this guarantees exit is never blocked longer than that.
-			setTimeout(done, RELEASE_TIMEOUT_MS + 200);
-		} catch {
-			done();
-		}
+		// Belt-and-braces: the socket-level timeout below should fire first,
+		// but this guarantees exit is never blocked longer than that.
+		// Must start before resolveBridge(), which can wait up to 10s for the process table.
+		setTimeout(done, RELEASE_TIMEOUT_MS + 200);
+		void (async () => {
+			try {
+				// The endpoint that last answered, not just the first candidate:
+				// on a socket→TCP fallback the first one is the dead one.
+				const endpoint = lastResolution?.used ?? (await resolveBridge()).endpoints[0];
+				if (!endpoint) { done(); return; }
+				const options: http.RequestOptions = endpoint.socketPath
+					? { socketPath: endpoint.socketPath, path: '/client/release', method: 'POST', timeout: RELEASE_TIMEOUT_MS, headers: { 'X-Bridge-Client': CLIENT_ID } }
+					: { host: '127.0.0.1', port: endpoint.port, path: '/client/release', method: 'POST', timeout: RELEASE_TIMEOUT_MS, headers: { 'X-Bridge-Client': CLIENT_ID } };
+				const req = http.request(options, res => { res.resume(); res.on('end', done); res.on('error', done); });
+				req.on('timeout', () => { req.destroy(); done(); });
+				req.on('error', done);
+				req.end();
+			} catch {
+				done();
+			}
+		})();
 	});
 }
 
@@ -673,6 +678,8 @@ process.on('SIGINT', () => { void releaseAndExit(0); });
 process.on('SIGTERM', () => { void releaseAndExit(0); });
 
 async function main() {
+	// Starts reading the process table, so that the first tool call rarely has to wait for it.
+	void ancestors();
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
 }

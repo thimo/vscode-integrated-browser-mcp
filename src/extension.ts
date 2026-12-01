@@ -232,7 +232,7 @@ export function activate(context: vscode.ExtensionContext) {
  * pipe on Windows. Keyed by workspace so multiple VS Code windows coexist
  * without the port-scanning dance TCP required.
  */
-function socketPathFor(id: string): string {
+export function socketPathFor(id: string): string {
 	if (process.platform === 'win32') {
 		// Named pipes are not filesystem objects; the namespace is not
 		// world-writable and there is no directory to protect.
@@ -248,7 +248,7 @@ function socketPathFor(id: string): string {
 }
 
 /** Create the socket directory owner-only before anything binds inside it. */
-async function ensureSocketsDir(): Promise<void> {
+export async function ensureSocketsDir(): Promise<void> {
 	if (process.platform === 'win32') return;
 	await fs.promises.mkdir(SOCKETS_DIR, { recursive: true, mode: 0o700 });
 	// mkdir's mode is masked by umask, and the directory may predate this
