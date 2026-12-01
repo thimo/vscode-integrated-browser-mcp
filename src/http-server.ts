@@ -710,9 +710,17 @@ export class BridgeServer {
 		// behind another element the caller wants to click through anyway.
 		this.app.post('/click', existingTab, controls, async (req, res) => {
 			try {
-				const { selector, script } = req.body;
+				const { selector, script, button = 'left' } = req.body;
 				if (!selector) {
 					res.json({ ok: false, error: 'Missing selector' });
+					return;
+				}
+				if (button !== 'left' && button !== 'right') {
+					res.json({ ok: false, error: `Unsupported button: ${button}` });
+					return;
+				}
+				if (script && button !== 'left') {
+					res.json({ ok: false, error: 'script:true calls el.click(), which cannot right-click.' });
 					return;
 				}
 				const resolved = this.resolveTab(req);
@@ -756,8 +764,9 @@ export class BridgeServer {
 				// `event.buttons & 1` in pointerdown before calling
 				// setPointerCapture, and CDP defaults it to 0.
 				await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
-				await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
-				await tab.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+				// CDP's `buttons` bitmask: 1 is left, 2 is right.
+				await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'right' ? 2 : 1, clickCount: 1 });
+				await tab.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1 });
 
 				res.json({ ok: true, data: { clicked: true, x, y, method: 'input', covered: point.covered === true } });
 			} catch (err) {

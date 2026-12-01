@@ -223,9 +223,10 @@ server.tool(
 	{
 		selector: z.string().describe('CSS selector of the element to click'),
 		script: z.boolean().optional().describe('Click via el.click() in JS instead of real mouse input. Use when the element has no on-screen layout box.'),
+		button: z.enum(['left', 'right']).optional().describe('Mouse button for real mouse input. Default left. Use right to open a context menu. Cannot be combined with script.'),
 		tabId: z.string().optional().describe(tabIdDescription),
 	},
-	async ({ selector, script, tabId }) => toMcpResult(await bridgePost('/click', { selector, script, tabId })),
+	async ({ selector, script, button, tabId }) => toMcpResult(await bridgePost('/click', { selector, script, button, tabId })),
 );
 
 // Drag
