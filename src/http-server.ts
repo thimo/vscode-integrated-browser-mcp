@@ -402,6 +402,24 @@ export class BridgeServer {
 	}
 
 	/**
+	 * Whether the page has touch emulation on. Under it Chromium turns a mouse
+	 * press into a touch that the mouse release never ends: the page sees a
+	 * long press, VS Code opens its context menu, and the call hangs (issue
+	 * #31). Asked of the page rather than tracked from `/emulate`, so it also
+	 * holds after a reconnect, a half-failed `/emulate`, or emulation set
+	 * outside the bridge. `(pointer: coarse)` rather than
+	 * `maxTouchPoints`: a touchscreen laptop driven by a mouse reports
+	 * touch points but a fine pointer, and its mouse input is not converted.
+	 */
+	private async touchEmulated(tab: CDPTab): Promise<boolean> {
+		const result = await tab.send('Runtime.evaluate', {
+			expression: `matchMedia('(pointer: coarse)').matches`,
+			returnByValue: true,
+		}) as { result: { value?: boolean } };
+		return result.result.value === true;
+	}
+
+	/**
 	 * Resolve the target tab for a request (query `?tabId=` or body `tabId`).
 	 * A `tabId`-less request from a header-bearing client resolves through
 	 * that client's own tabs, never the global pointer or another client's
@@ -726,6 +744,11 @@ export class BridgeServer {
 				const resolved = this.resolveTab(req);
 				if (!resolved.tab) { res.json({ ok: false, error: resolved.error }); return; }
 				const tab = resolved.tab;
+				const touch = !script && await this.touchEmulated(tab);
+				if (touch && button === 'right') {
+					res.json({ ok: false, error: 'button:"right" is unavailable under touch emulation (browser_emulate mobile:true): input is touch, which has no right button. Clear it with browser_emulate {reset:true} first.' });
+					return;
+				}
 
 				if (script) {
 					const selectorJson = JSON.stringify(selector);
@@ -759,6 +782,15 @@ export class BridgeServer {
 				const point = await this.resolvePoint(tab, selector, { zeroSizeHint: ' Pass script:true to click via JS instead.', checkCovered: true });
 				if ('error' in point) { res.json({ ok: false, error: point.error }); return; }
 				const { x, y } = point;
+
+				// Under touch emulation a mouse press would hang (see
+				// touchEmulated); a tap is what a mobile page expects anyway.
+				if (touch) {
+					await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+					await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+					res.json({ ok: true, data: { clicked: true, x, y, method: 'touch', covered: point.covered === true } });
+					return;
+				}
 
 				// `buttons: 1` on the press: pointer-capture libraries gate on
 				// `event.buttons & 1` in pointerdown before calling
@@ -807,6 +839,25 @@ export class BridgeServer {
 				if ('error' in toPoint) { res.json({ ok: false, error: toPoint.error }); return; }
 				if (!toPoint.inViewport) {
 					res.json({ ok: false, error: 'from and to do not fit in the viewport together, so a mouse drag cannot connect them. Enlarge the viewport with /emulate, or drag in shorter hops.' });
+					return;
+				}
+
+				// Same reason as /click: under touch emulation only touch input
+				// can be released, so drag with a finger. If a move fails
+				// (navigation, tab closing), cancel the touch rather than leave
+				// it down for the next call to land in.
+				if (await this.touchEmulated(tab)) {
+					await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: fromPoint.x, y: fromPoint.y }] });
+					try {
+						for (const point of interpolate(fromPoint, toPoint, steps)) {
+							await tab.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x, y: point.y }] });
+						}
+					} catch (err) {
+						await tab.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }).catch(() => {});
+						throw err;
+					}
+					await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+					res.json({ ok: true, data: { dragged: true, from: { x: fromPoint.x, y: fromPoint.y }, to: { x: toPoint.x, y: toPoint.y }, steps, method: 'touch' } });
 					return;
 				}
 

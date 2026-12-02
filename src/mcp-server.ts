@@ -221,7 +221,7 @@ server.tool(
 // Click
 server.tool(
 	'browser_click',
-	'Click an element by CSS selector, using real mouse input by default (Input.dispatchMouseEvent: move, press, release) — this actually triggers pointer capture, popover light-dismiss, and other pointer-event-driven behavior that a scripted el.click() skips. Scrolls the element into view first. Returns { clicked, x, y, method, covered }; `covered: true` means another element was on top of the click point (a real click still hits it, same as a user\'s would). Pass `script: true` to fall back to the old el.click() behavior — an escape hatch for a zero-size element or one you deliberately want to click through an overlay.',
+	'Click an element by CSS selector, using real mouse input by default (Input.dispatchMouseEvent: move, press, release) — this actually triggers pointer capture, popover light-dismiss, and other pointer-event-driven behavior that a scripted el.click() skips. Scrolls the element into view first. Returns { clicked, x, y, method, covered }; `covered: true` means another element was on top of the click point (a real click still hits it, same as a user\'s would). Pass `script: true` to fall back to the old el.click() behavior — an escape hatch for a zero-size element or one you deliberately want to click through an overlay. Under browser_emulate `mobile: true` the click is a touch tap instead (`method: "touch"`), and `button: "right"` is refused.',
 	{
 		selector: z.string().describe('CSS selector of the element to click'),
 		script: z.boolean().optional().describe('Click via el.click() in JS instead of real mouse input. Use when the element has no on-screen layout box.'),
@@ -234,7 +234,7 @@ server.tool(
 // Drag
 server.tool(
 	'browser_drag',
-	'Drag from one point/element to another using real mouse input: press at `from`, move through interpolated intermediate points with the button held, release at `to`. Because the button is genuinely held down across every move, this drives pointer-capture-based drag interactions (sliders, sortable lists, resize handles) that scripted events cannot. Returns { dragged, from: {x,y}, to: {x,y}, steps }.',
+	'Drag from one point/element to another using real mouse input: press at `from`, move through interpolated intermediate points with the button held, release at `to`. Because the button is genuinely held down across every move, this drives pointer-capture-based drag interactions (sliders, sortable lists, resize handles) that scripted events cannot. Under browser_emulate `mobile: true` it drags with touch input instead (`method: "touch"`); as on a phone, a touch drag on an element without `touch-action: none` may scroll the page instead. Returns { dragged, from: {x,y}, to: {x,y}, steps }.',
 	{
 		from: z.union([z.string(), z.object({ x: z.number(), y: z.number() })]).describe('Drag start: a CSS selector (resolves to its centre, scrolled into view first) or {x, y} in CSS px viewport coordinates.'),
 		to: z.union([z.string(), z.object({ x: z.number(), y: z.number() })]).describe('Drag end: a CSS selector (resolves to its centre) or {x, y} in CSS px viewport coordinates.'),

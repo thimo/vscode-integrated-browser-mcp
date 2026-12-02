@@ -5,6 +5,11 @@ All notable changes to the Integrated Browser MCP extension are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+- **`browser_click` and `browser_drag` no longer hang under `browser_emulate` with `mobile: true`.** Touch emulation turned the mouse press into a touch that the mouse release never ended. The page saw a long press, VS Code opened its context menu, and the call did not return. Under touch emulation both tools now send touch input: a click is a tap and a drag is a touch move, and both return `method: "touch"`. A right click is refused under touch emulation, because touch has no right button. Context: [#31](https://github.com/thimo/vscode-integrated-browser-mcp/issues/31).
+
 ## [0.10.1] — 2026-12-01
 
 Contributed by [@d8xa](https://github.com/d8xa) (#28). Thanks!
