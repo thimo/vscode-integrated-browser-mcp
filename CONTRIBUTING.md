@@ -34,4 +34,6 @@ if (!manager) {
 }
 ```
 
-Never write a braceless body on its own line. Run `npm run lint` and `npm run check-types` before you push; CI runs both.
+Never write a braceless body on its own line. ESLint's `curly` rule enforces this, and `npm run lint -- --fix` adds the braces. Whether a braced body would fit on one line is a review matter, because no core ESLint rule checks line length.
+
+Run `npm run lint` and `npm run check-types` before you push; CI runs both.

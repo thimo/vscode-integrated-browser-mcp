@@ -19,7 +19,7 @@ export default [{
             format: ["camelCase", "PascalCase"],
         }],
 
-        curly: ["warn", "multi-line"],
+        curly: ["error", "multi-line", "consistent"],
         eqeqeq: ["warn", "always", { null: "ignore" }],
         "no-throw-literal": "warn",
         semi: "warn",
