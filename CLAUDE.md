@@ -73,6 +73,7 @@ All responses: `{ ok: true, data: ... }` or `{ ok: false, error: "..." }`
 | POST | `/drag` | `{ from, to, steps? }` | Drag with the mouse button held across interpolated moves; `from`/`to` are a CSS selector or `{x,y}` |
 | POST | `/type` | `{ selector, text, submit? }` | Type into element; `submit: true` presses Enter after |
 | POST | `/press` | `{ key, modifiers?, selector? }` | Press a key via real keyboard input (Escape, arrows, F-keys, printable chars) |
+| POST | `/dialog` | `{ accept, promptText? }` | Answer the open `alert`, `confirm` or `prompt` |
 | POST | `/scroll` | `{ deltaX, deltaY, selector? }` | Scroll |
 | POST | `/emulate` | `{ width?, height?, deviceScaleFactor?, mobile?, userAgent?, colorScheme?, reset? }` | Device-metric and/or `colorScheme` (`dark`/`light`/`none`) override; `width`/`height` required together but independent of `colorScheme` |
 | GET  | `/screenshot` | — | Base64 PNG |

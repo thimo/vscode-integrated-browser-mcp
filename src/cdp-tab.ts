@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import WebSocket from 'ws';
+import { DialogOpenError, toPageDialog, worksDuringDialog, type PageDialog } from './dialog';
 
 export type CDPState = 'disconnected' | 'connecting' | 'connected';
 
@@ -165,7 +166,8 @@ export class CDPTab {
 	private _browserTab: vscode.BrowserTab | null = null;
 	private browserTabDisposables: vscode.Disposable[] = [];
 	private requestId = 0;
-	private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+	private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; waitsForDialog: boolean }>();
+	private _dialog: PageDialog | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	private reconnectAttempts = 0;
 	private static readonly MAX_RECONNECT_ATTEMPTS = 5;
@@ -397,6 +399,39 @@ export class CDPTab {
 		return this._lastKnownTitle;
 	}
 
+	/** The JavaScript dialog that is open on this page, if any. */
+	get dialog(): PageDialog | null {
+		return this._dialog;
+	}
+
+	/** Answer the open dialog. `promptText` only matters for an accepted `prompt`; without it the prompt keeps its pre-filled text, as pressing OK does. */
+	async answerDialog(accept: boolean, promptText?: string): Promise<void> {
+		const answered = this._dialog;
+		// A next dialog may open before the answer returns; that one must stay.
+		const clear = (): void => { if (this._dialog === answered) this._dialog = null; };
+		const text = promptText ?? answered?.defaultPrompt;
+		try {
+			await this.send('Page.handleJavaScriptDialog', { accept, ...(text !== undefined ? { promptText: text } : {}) });
+			clear();
+		} catch (err) {
+			// Chromium's and VS Code's wording for a dialog that is gone, for example
+			// because the user answered it. After any other error it is still open.
+			if (/no dialog|no longer pending/i.test(String(err))) clear();
+			throw err;
+		}
+	}
+
+	/**
+	 * Wait until the page has handled the input sent before this call, and return
+	 * the dialog that is open then. An input command can return before the page's
+	 * own handlers ran, so a dialog they open would otherwise go unreported. A
+	 * page that is navigating or busy is not an error.
+	 */
+	async settleInput(): Promise<PageDialog | null> {
+		await this.send('Runtime.evaluate', { expression: '0' }, { timeoutMs: 1000 }).catch(() => undefined);
+		return this._dialog;
+	}
+
 	/** Diagnostic: the CDP sessionId for the primary page target (or null). */
 	get pageSessionId(): string | null {
 		return this._pageSessionId;
@@ -596,6 +631,7 @@ export class CDPTab {
 			ws.on('close', () => {
 				this.log.appendLine(`[CDP:${this.tabId}] WebSocket closed`);
 				this.ws = null;
+				this._dialog = null;
 				this.pending.forEach(p => p.reject(new Error('WebSocket closed')));
 				this.pending.clear();
 				if (!this.disposed) {
@@ -894,11 +930,10 @@ export class CDPTab {
 
 	private async enableDomains(): Promise<void> {
 		await Promise.all([
-			this.send('Runtime.enable'),
-			this.send('Page.enable'),
-			this.send('Network.enable'),
-			this.send('DOM.enable'),
-			this.send('Accessibility.enable'),
+			// A page can open a dialog while the bridge attaches to it. These then
+			// wait for the answer: failing here would drop the tab.
+			...['Runtime', 'Page', 'Network', 'DOM', 'Accessibility']
+				.map(domain => this.send(`${domain}.enable`, undefined, { queueBehindDialog: true })),
 		]);
 		this.log.appendLine(`[CDP:${this.tabId}] Domains enabled`);
 		await this.enableAutoAttach();
@@ -955,6 +990,12 @@ export class CDPTab {
 			this.currentTitlePrefix = prefix;
 			this.log.appendLine(`[CDP:${this.tabId}] Title prefix set to "${prefix}"`);
 		} catch (err) {
+			if (err instanceof DialogOpenError) {
+				// Remember the prefix; it is applied when the dialog closes.
+				this.titleOwnerId = ownerId ?? null;
+				this.currentTitlePrefix = prefix;
+				return;
+			}
 			this.log.appendLine(`[CDP:${this.tabId}] Failed to set title prefix: ${err}`);
 		}
 	}
@@ -984,7 +1025,7 @@ export class CDPTab {
 						el.textContent = el.textContent.replace(/${this.stripSource(this.currentTitlePrefix)}/u, '');
 					}
 				})();`,
-			}, { timeoutMs: 2000 });
+			}, { timeoutMs: 2000, queueBehindDialog: true });
 		} catch {
 			// Best-effort cleanup
 		} finally {
@@ -1007,6 +1048,14 @@ export class CDPTab {
 				break;
 			case 'Network.responseReceived':
 				this.onNetworkResponse(params);
+				break;
+			case 'Page.javascriptDialogOpening':
+				this.onDialogOpening(params);
+				break;
+			case 'Page.javascriptDialogClosed':
+				this._dialog = null;
+				// The title could not be marked while the dialog was open.
+				this.reapplyTitlePrefix();
 				break;
 			case 'Target.attachedToTarget':
 				this.onTargetAttached(params);
@@ -1046,6 +1095,17 @@ export class CDPTab {
 			case 'Page.downloadProgress':
 				this.onDownloadProgress(params);
 				break;
+		}
+	}
+
+	private onDialogOpening(params: Record<string, unknown>): void {
+		this._dialog = toPageDialog(params);
+		this.log.appendLine(`[CDP:${this.tabId}] Dialog opened: ${this._dialog.type}`);
+		const error = new DialogOpenError(this._dialog, true);
+		for (const [id, p] of this.pending) {
+			if (!p.waitsForDialog) continue;
+			this.pending.delete(id);
+			p.reject(error);
 		}
 	}
 
@@ -1245,18 +1305,27 @@ export class CDPTab {
 	 *   - `null`: no sessionId in envelope; the proxy handles it at browser/root level
 	 *     (needed for Browser.* / Target.* commands during session bootstrap).
 	 *   - omitted / undefined: fall through to `_pageSessionId` if known.
+	 *
+	 * While a JavaScript dialog is open, a command that needs the page fails with
+	 * {@link DialogOpenError}. `queueBehindDialog` sends it anyway, for input the
+	 * page must still receive once the dialog is answered.
 	 */
 	send(
 		method: string,
 		params?: Record<string, unknown>,
-		opts: { sessionId?: string | null; timeoutMs?: number } = {},
+		opts: { sessionId?: string | null; timeoutMs?: number; queueBehindDialog?: boolean } = {},
 	): Promise<unknown> {
 		const timeoutMs = opts.timeoutMs ?? 30000;
+		const waitsForDialog = opts.sessionId === undefined && !opts.queueBehindDialog && !worksDuringDialog(method);
 		return new Promise((resolve, reject) => {
 			const wsOpen = this.ws && this.ws.readyState === WebSocket.OPEN;
 			const tabOpen = this._browserTabSession !== null;
 			if (!wsOpen && !tabOpen) {
 				reject(new Error('CDP not connected'));
+				return;
+			}
+			if (this._dialog && waitsForDialog) {
+				reject(new DialogOpenError(this._dialog, false));
 				return;
 			}
 			const id = ++this.requestId;
@@ -1267,6 +1336,7 @@ export class CDPTab {
 			this.pending.set(id, {
 				resolve: (v) => { clearTimeout(timer); resolve(v); },
 				reject: (e) => { clearTimeout(timer); reject(e); },
+				waitsForDialog,
 			});
 			const envelope: Record<string, unknown> = { id, method, params };
 			const sessionId = opts.sessionId === undefined ? this._pageSessionId : opts.sessionId;
@@ -1332,6 +1402,7 @@ export class CDPTab {
 			this._browserTabSession = null;
 		}
 		this._browserTab = null;
+		this._dialog = null;
 		this.pending.forEach(p => p.reject(new Error('Disconnected')));
 		this.pending.clear();
 		this.childSessions.clear();

@@ -37,9 +37,10 @@ const stubVscode = {
 	},
 };
 
+/** `entry` is a file, or a line of exports to bundle several files together so that they share their classes. */
 async function load(entry) {
 	const result = await esbuild.build({
-		entryPoints: [entry],
+		...(entry.startsWith('export ') ? { stdin: { contents: entry, resolveDir: process.cwd(), loader: 'ts' } } : { entryPoints: [entry] }),
 		bundle: true,
 		write: false,
 		format: 'cjs',
@@ -802,6 +803,102 @@ const section = name => console.log(`\n${name}`);
 	} finally {
 		await server.stop();
 	}
+}
+
+// ------------------------------------------------------------------ dialogs
+{
+	section('CDPTab dialogs — an open dialog fails page commands at once instead of after the timeout');
+	const { CDPTab, BridgeServer } = await load("export { CDPTab } from './src/cdp-tab'; export { BridgeServer } from './src/http-server';");
+	const newTab = () => {
+		const tab = new CDPTab('tab-test', { appendLine() {} });
+		const sent = [];
+		tab._browserTabSession = { sendMessage: async m => { sent.push(m); }, close: async () => {} };
+		tab._pageSessionId = 'page';
+		return { tab, sent, reply: (m, result = {}) => tab.handleMessage({ id: m.id, result }) };
+	};
+	const opening = { type: 'confirm', message: 'sure?', defaultPrompt: '' };
+	const outcome = p => p.then(() => 'resolved', err => err.message);
+
+	{
+		const { tab, sent, reply } = newTab();
+		const evaluate = outcome(tab.send('Runtime.evaluate', {}));
+		const network = outcome(tab.send('Network.enable'));
+		tab.handleEvent('Page.javascriptDialogOpening', opening);
+		eq('a command that waits for the page fails with the dialog text', (await evaluate).includes('confirm dialog open: "sure?"'), true);
+		eq('a new page command is refused without being sent', [(await outcome(tab.send('Runtime.evaluate', {}))).includes('sure?'), sent.length], [true, 2]);
+		reply(sent[1]);
+		eq('a command the browser process handles is not affected', await network, 'resolved');
+		eq('a confirm has no default text', tab.dialog, { type: 'confirm', message: 'sure?' });
+
+		const queued = outcome(tab.send('Input.dispatchMouseEvent', {}, { queueBehindDialog: true }));
+		const answer = tab.answerDialog(true);
+		eq('the answer is sent', [sent[3].method, sent[3].params], ['Page.handleJavaScriptDialog', { accept: true }]);
+		tab.handleEvent('Page.javascriptDialogClosed', {});
+		tab.handleEvent('Page.javascriptDialogOpening', { type: 'prompt', message: 'name?', defaultPrompt: 'x' });
+		reply(sent[3]);
+		await answer;
+		eq('a dialog that opens before the answer returns is kept', tab.dialog, { type: 'prompt', message: 'name?', defaultPrompt: 'x' });
+		reply(sent[2]);
+		eq('queued input is not refused by a dialog', await queued, 'resolved');
+		const accept = tab.answerDialog(true);
+		eq('accepting a prompt without a text keeps the pre-filled one', sent[4].params, { accept: true, promptText: 'x' });
+		reply(sent[4]);
+		await accept;
+	}
+	{
+		const { tab, sent } = newTab();
+		tab.handleEvent('Page.javascriptDialogOpening', opening);
+		const answer = outcome(tab.answerDialog(false));
+		tab.handleMessage({ id: sent[0].id, error: { message: 'No dialog is showing' } });
+		eq('answering a dialog that is gone reports the error', await answer, 'No dialog is showing');
+		eq('and clears it, so the tab is usable again', tab.dialog, null);
+
+		tab.handleEvent('Page.javascriptDialogOpening', opening);
+		const failed = outcome(tab.answerDialog(false));
+		tab.handleMessage({ id: sent[1].id, error: { message: 'Transport error' } });
+		await failed;
+		eq('after any other error the dialog can still be answered', tab.dialog?.message, 'sure?');
+	}
+	{
+		const { tab, sent } = newTab();
+		tab.handleEvent('Page.javascriptDialogOpening', opening);
+		await tab.setTitlePrefix('(1) ');
+		eq('the title is not touched while a dialog is open', sent.length, 0);
+		tab.handleEvent('Page.javascriptDialogClosed', {});
+		eq('and marked when it closes', [sent.length, sent[0]?.params.expression.includes('(1) ')], [1, true]);
+	}
+	{
+		// Runs /click-like steps against a page that opens a dialog at step `at`.
+		const run = async (at, between = false) => {
+			const { tab, sent, reply } = newTab();
+			tab._browserTabSession.sendMessage = async m => {
+				sent.push(m);
+				if (m.params?.expression === '0') { reply(m); return; }
+				if (sent.length === at) {
+					if (between) reply(m);
+					tab.handleEvent('Page.javascriptDialogOpening', opening);
+				} else if (!tab.dialog) { reply(m); }
+			};
+			const release = { method: 'up', params: {} };
+			const result = await BridgeServer.prototype.sendInput.call({}, tab, [{ method: 'move', params: {} }, { method: 'down', params: {}, release }, release]);
+			return [result.sent, Boolean(result.dialog), sent.map(m => m.method).filter(m => m !== 'Runtime.evaluate')];
+		};
+		eq('no dialog: every step is sent once', await run(0), [3, false, ['move', 'down', 'up']]);
+		eq('a dialog on hover stops before the press, without a stray release', await run(1), [1, true, ['move']]);
+		eq('a dialog on press queues the release', await run(2), [2, true, ['move', 'down', 'up']]);
+		eq('a dialog right after the press does too', await run(2, true), [2, true, ['move', 'down', 'up']]);
+		eq('a dialog on release does not send a second one', await run(3), [3, true, ['move', 'down', 'up']]);
+	}
+}
+
+// ------------------------------------------------------------------ key notes
+{
+	section('forwardedKeyNote — which keys VS Code takes over');
+	const { forwardedKeyNote } = await load('src/input.ts');
+	eq('a plain key has no note', forwardedKeyNote('Enter', ['Shift']), undefined);
+	eq('Escape names the versions', forwardedKeyNote('Escape', []).includes('1.151 and older'), true);
+	eq('an F-key gets the general note', forwardedKeyNote('F5', []).includes('keybindings'), true);
+	eq('a chord gets the general note', forwardedKeyNote('Escape', ['Meta']).includes('keybindings'), true);
 }
 
 // ------------------------------------------------------------------ manifest

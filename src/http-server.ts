@@ -9,7 +9,8 @@ import { hasProposedBrowserApi, openBrowserTabCount } from './cdp';
 import { allowsAllExistingTabs, enforceTabAccess as runEnforceTabAccess } from './sharing';
 import { decodePng, pixelAt } from './png';
 import { leaseBusyError } from './clients';
-import { clampSteps, interpolate, keyDefinition, modifiersBitmask, SUPPORTED_KEY_NAMES, type Point } from './input';
+import { clampSteps, forwardedKeyNote, interpolate, keyDefinition, modifiersBitmask, SUPPORTED_KEY_NAMES, type Point } from './input';
+import { DialogOpenError, type PageDialog } from './dialog';
 import { compensateForZoom, detectZoom, type MetricsProbe, type MetricsRequest } from './emulation';
 
 const DOWNLOAD_BEHAVIORS: ReadonlySet<DownloadBehavior> = new Set(['allow', 'allowAndName', 'deny', 'default']);
@@ -27,6 +28,22 @@ const DEGRADED_WARNING =
 	+ 'and each bridge tab shows a debug toolbar. '
 	+ 'Remedy: add "enable-proposed-api": ["thimo.integrated-browser-mcp"] to argv.json (Preferences: Configure Runtime Arguments) '
 	+ 'or launch with --enable-proposed-api thimo.integrated-browser-mcp, then fully restart VS Code.';
+
+/** One CDP input command, and the command that ends a press it leaves down. */
+interface InputStep {
+	method: string;
+	params: Record<string, unknown>;
+	release?: InputStep;
+}
+
+function mouse(type: string, { x, y }: Point, params: Record<string, unknown>): InputStep {
+	return { method: 'Input.dispatchMouseEvent', params: { type, x, y, ...params } };
+}
+
+/** `touchEnd` takes no point: CDP wants the fingers that are still down. */
+function touchInput(type: string, point?: Point): InputStep {
+	return { method: 'Input.dispatchTouchEvent', params: { type, touchPoints: point ? [{ x: point.x, y: point.y }] : [] } };
+}
 
 /** Shape of the nodes CDP returns from `Accessibility.getFullAXTree`. */
 interface RawAXNode {
@@ -500,6 +517,35 @@ export class BridgeServer {
 		return { x: val.x!, y: val.y!, inViewport: val.inViewport === true, ...(val.covered !== undefined ? { covered: val.covered } : {}) };
 	}
 
+	/**
+	 * Send input to the page one step at a time, and stop when a dialog opens.
+	 * `sent` is the number of steps the page received. A button, key or finger
+	 * that is down at that moment is released with the step's `release`, which
+	 * waits in the page until the dialog is answered.
+	 */
+	private async sendInput(tab: CDPTab, steps: InputStep[]): Promise<{ sent: number; dialog?: PageDialog }> {
+		let sent = 0;
+		let dialog: PageDialog | null = null;
+		for (const step of steps) {
+			try {
+				await tab.send(step.method, step.params);
+				sent++;
+			} catch (err) {
+				// A dialog that was open before the first step is the caller's to
+				// answer first: nothing was sent.
+				if (!(err instanceof DialogOpenError) || (sent === 0 && !err.sent)) throw err;
+				if (err.sent) sent++;
+				dialog = err.dialog;
+				break;
+			}
+		}
+		dialog ??= await tab.settleInput();
+		if (!dialog) return { sent };
+		const release = steps[sent - 1]?.release;
+		if (release) tab.send(release.method, release.params, { queueBehindDialog: true }).catch(() => {});
+		return { sent, dialog };
+	}
+
 	/** Focus the element a selector names, or explain why not. Shared by `/type` and `/press`. */
 	private async focusSelector(tab: CDPTab, selector: string): Promise<{ error?: string }> {
 		const result = await tab.send('Runtime.evaluate', {
@@ -512,6 +558,14 @@ export class BridgeServer {
 			})()`,
 			returnByValue: true,
 			awaitPromise: true,
+		}).catch(err => {
+			// The error's own text is about the interrupted script. What the caller
+			// has to know is that its text or key was never sent.
+			if (err instanceof DialogOpenError) {
+				const { type, message } = err.dialog;
+				return { result: { value: { error: `A JavaScript ${type} dialog is open: ${JSON.stringify(message)}. No input was sent. Answer the dialog with browser_dialog (POST /dialog), then repeat this call.` } } };
+			}
+			throw err;
 		}) as { result: { value?: { error?: string } } };
 		return { error: result.result.value?.error };
 	}
@@ -786,21 +840,27 @@ export class BridgeServer {
 				// Under touch emulation a mouse press would hang (see
 				// touchEmulated); a tap is what a mobile page expects anyway.
 				if (touch) {
-					await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-					await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-					res.json({ ok: true, data: { clicked: true, x, y, method: 'touch', covered: point.covered === true } });
+					const { dialog } = await this.sendInput(tab, [
+						{ ...touchInput('touchStart', { x, y }), release: touchInput('touchEnd') },
+						touchInput('touchEnd'),
+					]);
+					res.json({ ok: true, data: { clicked: true, x, y, method: 'touch', covered: point.covered === true, ...(dialog ? { dialog } : {}) } });
 					return;
 				}
 
 				// `buttons: 1` on the press: pointer-capture libraries gate on
 				// `event.buttons & 1` in pointerdown before calling
 				// setPointerCapture, and CDP defaults it to 0.
-				await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
-				// CDP's `buttons` bitmask: 1 is left, 2 is right.
-				await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'right' ? 2 : 1, clickCount: 1 });
-				await tab.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1 });
+				const mouseUp = mouse('mouseReleased', { x, y }, { button, clickCount: 1 });
+				const { sent, dialog } = await this.sendInput(tab, [
+					mouse('mouseMoved', { x, y }, { button: 'none' }),
+					// CDP's `buttons` bitmask: 1 is left, 2 is right.
+					{ ...mouse('mousePressed', { x, y }, { button, buttons: button === 'right' ? 2 : 1, clickCount: 1 }), release: mouseUp },
+					mouseUp,
+				]);
 
-				res.json({ ok: true, data: { clicked: true, x, y, method: 'input', covered: point.covered === true } });
+				// A hover handler can open a dialog before the button went down.
+				res.json({ ok: true, data: { clicked: sent > 1, x, y, method: 'input', covered: point.covered === true, ...(dialog ? { dialog } : {}) } });
 			} catch (err) {
 				res.json({ ok: false, error: String(err) });
 			}
@@ -847,28 +907,29 @@ export class BridgeServer {
 				// (navigation, tab closing), cancel the touch rather than leave
 				// it down for the next call to land in.
 				if (await this.touchEmulated(tab)) {
-					await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: fromPoint.x, y: fromPoint.y }] });
-					try {
-						for (const point of interpolate(fromPoint, toPoint, steps)) {
-							await tab.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x, y: point.y }] });
-						}
-					} catch (err) {
+					const touches = [fromPoint, ...interpolate(fromPoint, toPoint, steps)].map((p, i) => ({
+						...touchInput(i === 0 ? 'touchStart' : 'touchMove', p), release: touchInput('touchEnd'),
+					}));
+					const all: InputStep[] = [...touches, touchInput('touchEnd')];
+					const { sent, dialog } = await this.sendInput(tab, all).catch(async err => {
 						await tab.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }).catch(() => {});
 						throw err;
-					}
-					await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-					res.json({ ok: true, data: { dragged: true, from: { x: fromPoint.x, y: fromPoint.y }, to: { x: toPoint.x, y: toPoint.y }, steps, method: 'touch' } });
+					});
+					res.json({ ok: true, data: { dragged: sent === all.length, from: { x: fromPoint.x, y: fromPoint.y }, to: { x: toPoint.x, y: toPoint.y }, steps, method: 'touch', ...(dialog ? { dialog } : {}) } });
 					return;
 				}
 
-				await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fromPoint.x, y: fromPoint.y, button: 'none' });
-				await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fromPoint.x, y: fromPoint.y, button: 'left', buttons: 1, clickCount: 1 });
-				for (const point of interpolate(fromPoint, toPoint, steps)) {
-					await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'left', buttons: 1 });
-				}
-				await tab.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toPoint.x, y: toPoint.y, button: 'left' });
+				const mouseUp = (p: Point): InputStep => mouse('mouseReleased', p, { button: 'left' });
+				const all: InputStep[] = [
+					mouse('mouseMoved', fromPoint, { button: 'none' }),
+					{ ...mouse('mousePressed', fromPoint, { button: 'left', buttons: 1, clickCount: 1 }), release: mouseUp(fromPoint) },
+					// When a dialog stops the drag, it ends where the pointer is.
+					...interpolate(fromPoint, toPoint, steps).map(p => ({ ...mouse('mouseMoved', p, { button: 'left', buttons: 1 }), release: mouseUp(p) })),
+					mouseUp(toPoint),
+				];
+				const { sent, dialog } = await this.sendInput(tab, all);
 
-				res.json({ ok: true, data: { dragged: true, from: { x: fromPoint.x, y: fromPoint.y }, to: { x: toPoint.x, y: toPoint.y }, steps } });
+				res.json({ ok: true, data: { dragged: sent === all.length, from: { x: fromPoint.x, y: fromPoint.y }, to: { x: toPoint.x, y: toPoint.y }, steps, ...(dialog ? { dialog } : {}) } });
 			} catch (err) {
 				res.json({ ok: false, error: String(err) });
 			}
@@ -916,25 +977,18 @@ export class BridgeServer {
 					nativeVirtualKeyCode: def.nativeVirtualKeyCode,
 					modifiers: modifierBits,
 				};
-				await tab.send('Input.dispatchKeyEvent', {
-					type: 'keyDown',
-					...base,
-					...(includeText ? { text: def.text, unmodifiedText: def.unmodifiedText } : {}),
-				});
-				await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+				const keyUp: InputStep = { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', ...base } };
+				const { dialog } = await this.sendInput(tab, [
+					{
+						method: 'Input.dispatchKeyEvent',
+						params: { type: 'keyDown', ...base, ...(includeText ? { text: def.text, unmodifiedText: def.unmodifiedText } : {}) },
+						release: keyUp,
+					},
+					keyUp,
+				]);
 
-				// VS Code's integrated browser (preload-browserView.ts) intercepts
-				// trusted Escape, F-keys and most Ctrl/Cmd/Alt chords at window level:
-				// preventDefault + forward to the workbench as a keybinding. Page
-				// keydown listeners still run first, but browser-native defaults
-				// (popover light-dismiss, <dialog> close on Escape, F5 reload) do
-				// not. Say so, or a caller will conclude the key never arrived.
-				const forwarded = def.key === 'Escape' || /^F\d+$/.test(def.key)
-					|| modifierList.some(m => m === 'Control' || m === 'Meta' || m === 'Alt');
-				const note = forwarded
-					? 'VS Code forwards this key to its own keybindings after the page\'s keydown listeners run: browser-native defaults (popover/dialog close on Escape, F-key actions) do not fire in the integrated browser. Close a popover with browser_eval `el.hidePopover()` or `dialog.requestClose()` instead.'
-					: undefined;
-				res.json({ ok: true, data: { pressed: key, modifiers: modifierList, ...(note ? { note } : {}) } });
+				const note = forwardedKeyNote(def.key, modifierList);
+				res.json({ ok: true, data: { pressed: key, modifiers: modifierList, ...(note ? { note } : {}), ...(dialog ? { dialog } : {}) } });
 			} catch (err) {
 				res.json({ ok: false, error: String(err) });
 			}
@@ -952,13 +1006,45 @@ export class BridgeServer {
 				if (!resolved.tab) { res.json({ ok: false, error: resolved.error }); return; }
 				const focus = await this.focusSelector(resolved.tab, String(selector));
 				if (focus.error) { res.json({ ok: false, error: focus.error }); return; }
-				await resolved.tab.send('Input.insertText', { text });
-				if (submit) {
-					const { text: enterText, unmodifiedText, ...enterKey } = keyDefinition('Enter')!;
-					await resolved.tab.send('Input.dispatchKeyEvent', { type: 'keyDown', text: enterText, unmodifiedText, ...enterKey });
-					await resolved.tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enterKey });
+				const { text: enterText, unmodifiedText, ...enterKey } = keyDefinition('Enter')!;
+				const keyUp: InputStep = { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', ...enterKey } };
+				const { sent, dialog } = await this.sendInput(resolved.tab, [
+					{ method: 'Input.insertText', params: { text } },
+					...(submit ? [
+						{ method: 'Input.dispatchKeyEvent', params: { type: 'keyDown', text: enterText, unmodifiedText, ...enterKey }, release: keyUp },
+						keyUp,
+					] : []),
+				]);
+				res.json({ ok: true, data: { typed: text.length, submitted: sent > 1, ...(dialog ? { dialog } : {}) } });
+			} catch (err) {
+				res.json({ ok: false, error: String(err) });
+			}
+		});
+
+		// Answer the alert, confirm or prompt that is open on the page.
+		this.app.post('/dialog', existingTab, controls, async (req, res) => {
+			try {
+				const { accept, promptText } = req.body;
+				if (typeof accept !== 'boolean') {
+					res.json({ ok: false, error: 'Missing accept (true or false)' });
+					return;
 				}
-				res.json({ ok: true, data: { typed: text.length, submitted: Boolean(submit) } });
+				if (promptText !== undefined && typeof promptText !== 'string') {
+					res.json({ ok: false, error: 'promptText must be a string' });
+					return;
+				}
+				const resolved = this.resolveTab(req);
+				if (!resolved.tab) { res.json({ ok: false, error: resolved.error }); return; }
+				const tab = resolved.tab;
+				const answered = tab.dialog;
+				if (!answered) {
+					res.json({ ok: false, error: 'No JavaScript dialog is open on this page.' });
+					return;
+				}
+				// The page continues after the answer and may open its next dialog.
+				await tab.answerDialog(accept, promptText);
+				const dialog = await tab.settleInput();
+				res.json({ ok: true, data: { answered, accept, ...(dialog ? { dialog } : {}) } });
 			} catch (err) {
 				res.json({ ok: false, error: String(err) });
 			}

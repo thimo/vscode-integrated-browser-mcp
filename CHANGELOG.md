@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- **Agents can answer JavaScript dialogs with the new `browser_dialog` tool (`POST /dialog`).** An `alert`, `confirm` or `prompt` stops the page until it is answered. Before, `browser_click` reported success without mentioning the dialog, and a script that opened one waited until someone answered it on screen or the call timed out. `browser_click`, `browser_drag`, `browser_type` and `browser_press_key` now return an open dialog as `dialog`, every other call that needs the page fails at once with the text of the dialog, and `browser_tab_list` shows it. A `prompt` only opens in VS Code 1.148 and newer.
+
+### Changed
+- **The note that `browser_press_key` returns for Escape now names the VS Code versions it applies to.** VS Code [fixed](https://github.com/microsoft/vscode/pull/354628) that Escape does not close popovers and dialogs, but the fix is not in 1.151. Escape together with Ctrl, Cmd or Alt gets the general note about shortcuts.
+
 ### Fixed
 - **`browser_click` and `browser_drag` no longer hang under `browser_emulate` with `mobile: true`.** Touch emulation turned the mouse press into a touch that the mouse release never ended. The page saw a long press, VS Code opened its context menu, and the call did not return. Under touch emulation both tools now send touch input: a click is a tap and a drag is a touch move, and both return `method: "touch"`. A right click is refused under touch emulation, because touch has no right button. Context: [#31](https://github.com/thimo/vscode-integrated-browser-mcp/issues/31).
 

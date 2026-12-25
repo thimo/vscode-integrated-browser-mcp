@@ -3,6 +3,7 @@ import * as crypto from 'crypto';
 import { CDPTab, CDPState, ConsoleEntry, NetworkEntry, DownloadEntry } from './cdp-tab';
 import { allowsAllExistingTabs } from './sharing';
 import { ClientRegistry } from './clients';
+import type { PageDialog } from './dialog';
 
 export { CDPState, ConsoleEntry, NetworkEntry, DownloadEntry };
 
@@ -26,6 +27,8 @@ export interface TabInfo {
 	active: boolean;
 	state: CDPState;
 	transport: 'websocket' | 'browserTab' | null;
+	/** The JavaScript dialog that is open on the page. The page does not respond until it is answered. */
+	dialog?: PageDialog;
 }
 
 function generateTabId(): string {
@@ -376,6 +379,7 @@ export class CDPManager {
 			active: tab.tabId === activeId,
 			state: tab.state,
 			transport: tab.transport,
+			...(tab.dialog ? { dialog: tab.dialog } : {}),
 		}));
 	}
 

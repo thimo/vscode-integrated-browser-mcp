@@ -144,3 +144,21 @@ export function interpolate(from: Point, to: Point, steps: number): Point[] {
 	points.push({ x: to.x, y: to.y });
 	return points;
 }
+
+/**
+ * What a caller should know about a key that VS Code takes over. Its integrated
+ * browser (preload-browserView.ts) cancels trusted Escape, F-keys and most
+ * Ctrl/Cmd/Alt chords after the page's own keydown listeners ran, and forwards
+ * them to the workbench. Without a note, a caller concludes that the key never
+ * arrived. Escape has its own text: after 1.151 VS Code leaves it to the browser
+ * when it would close a dialog or popover (vscode PR #354628).
+ */
+export function forwardedKeyNote(key: string, modifiers: string[]): string | undefined {
+	if (modifiers.some(m => m === 'Control' || m === 'Meta' || m === 'Alt') || /^F\d+$/.test(key)) {
+		return 'VS Code forwards this key to its own keybindings after the page\'s keydown listeners run, so the browser\'s own action for it does not happen.';
+	}
+	if (key === 'Escape') {
+		return 'In VS Code 1.151 and older, Escape does not close a popover or <dialog>. If it is still open, close it with browser_eval `el.hidePopover()` or `dialog.requestClose()`.';
+	}
+	return undefined;
+}
