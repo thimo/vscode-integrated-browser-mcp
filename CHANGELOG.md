@@ -5,7 +5,7 @@ All notable changes to the Integrated Browser MCP extension are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [0.11.0] — 2026-12-25
 
 ### Added
 - **Agents can answer JavaScript dialogs with the new `browser_dialog` tool (`POST /dialog`).** An `alert`, `confirm` or `prompt` stops the page until it is answered. Before, `browser_click` reported success without mentioning the dialog, and a script that opened one waited until someone answered it on screen or the call timed out. `browser_click`, `browser_drag`, `browser_type` and `browser_press_key` now return an open dialog as `dialog`, every other call that needs the page fails at once with the text of the dialog, and `browser_tab_list` shows it. A `prompt` only opens in VS Code 1.148 and newer.
