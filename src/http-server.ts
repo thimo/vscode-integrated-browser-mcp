@@ -34,7 +34,12 @@ interface InputStep {
 	method: string;
 	params: Record<string, unknown>;
 	release?: InputStep;
+	/** Go on with the next step after this time, also when the page has not confirmed this one. */
+	maxWaitMs?: number;
 }
+
+/** How long to wait for each pointer move in a hidden page. */
+const HIDDEN_MOVE_WAIT_MS = 50;
 
 function mouse(type: string, { x, y }: Point, params: Record<string, unknown>): InputStep {
 	return { method: 'Input.dispatchMouseEvent', params: { type, x, y, ...params } };
@@ -526,9 +531,20 @@ export class BridgeServer {
 	private async sendInput(tab: CDPTab, steps: InputStep[]): Promise<{ sent: number; dialog?: PageDialog }> {
 		let sent = 0;
 		let dialog: PageDialog | null = null;
-		for (const step of steps) {
+		const unconfirmed = new Set<number>();
+		const failures: Error[] = [];
+		for (const [i, step] of steps.entries()) {
 			try {
-				await tab.send(step.method, step.params);
+				const confirmed = tab.send(step.method, step.params);
+				unconfirmed.add(i);
+				confirmed.then(() => unconfirmed.delete(i), (err: Error) => { failures.push(err); });
+				if (step.maxWaitMs === undefined) {
+					await confirmed;
+				} else {
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					await Promise.race([confirmed, new Promise(resolve => { timer = setTimeout(resolve, step.maxWaitMs); })])
+						.finally(() => clearTimeout(timer));
+				}
 				sent++;
 			} catch (err) {
 				// A dialog that was open before the first step is the caller's to
@@ -540,10 +556,28 @@ export class BridgeServer {
 			}
 		}
 		dialog ??= await tab.settleInput();
+		// A step can still fail after the wait for it ended.
+		const failure = failures.find(err => !(err instanceof DialogOpenError));
+		if (failure) throw failure;
 		if (!dialog) return { sent };
+		// The page drops the steps behind the one that opened the dialog. That is
+		// the first one it did not confirm, also when later ones were sent already.
+		if (unconfirmed.size > 0) sent = Math.min(sent, Math.min(...unconfirmed) + 1);
 		const release = steps[sent - 1]?.release;
 		if (release) tab.send(release.method, release.params, { queueBehindDialog: true }).catch(() => {});
 		return { sent, dialog };
+	}
+
+	/**
+	 * Limit the wait for each pointer move when the page is hidden, such as a tab
+	 * behind another one. Such a page does not render, and VS Code 1.151 then
+	 * confirms a move only after 5 seconds. The page still receives the moves in
+	 * order and before the release, so there is no need to wait for that.
+	 */
+	private async limitMoves(tab: CDPTab, steps: InputStep[]): Promise<InputStep[]> {
+		const state = await tab.send('Runtime.evaluate', { expression: 'document.visibilityState', returnByValue: true }) as { result: { value?: string } };
+		if (state.result.value !== 'hidden') return steps;
+		return steps.map(step => ['mouseMoved', 'touchMove'].includes(step.params.type as string) ? { ...step, maxWaitMs: HIDDEN_MOVE_WAIT_MS } : step);
 	}
 
 	/** Focus the element a selector names, or explain why not. Shared by `/type` and `/press`. */
@@ -852,12 +886,12 @@ export class BridgeServer {
 				// `event.buttons & 1` in pointerdown before calling
 				// setPointerCapture, and CDP defaults it to 0.
 				const mouseUp = mouse('mouseReleased', { x, y }, { button, clickCount: 1 });
-				const { sent, dialog } = await this.sendInput(tab, [
+				const { sent, dialog } = await this.sendInput(tab, await this.limitMoves(tab, [
 					mouse('mouseMoved', { x, y }, { button: 'none' }),
 					// CDP's `buttons` bitmask: 1 is left, 2 is right.
 					{ ...mouse('mousePressed', { x, y }, { button, buttons: button === 'right' ? 2 : 1, clickCount: 1 }), release: mouseUp },
 					mouseUp,
-				]);
+				]));
 
 				// A hover handler can open a dialog before the button went down.
 				res.json({ ok: true, data: { clicked: sent > 1, x, y, method: 'input', covered: point.covered === true, ...(dialog ? { dialog } : {}) } });
@@ -911,7 +945,7 @@ export class BridgeServer {
 						...touchInput(i === 0 ? 'touchStart' : 'touchMove', p), release: touchInput('touchEnd'),
 					}));
 					const all: InputStep[] = [...touches, touchInput('touchEnd')];
-					const { sent, dialog } = await this.sendInput(tab, all).catch(async err => {
+					const { sent, dialog } = await this.sendInput(tab, await this.limitMoves(tab, all)).catch(async err => {
 						await tab.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }).catch(() => {});
 						throw err;
 					});
@@ -927,7 +961,7 @@ export class BridgeServer {
 					...interpolate(fromPoint, toPoint, steps).map(p => ({ ...mouse('mouseMoved', p, { button: 'left', buttons: 1 }), release: mouseUp(p) })),
 					mouseUp(toPoint),
 				];
-				const { sent, dialog } = await this.sendInput(tab, all);
+				const { sent, dialog } = await this.sendInput(tab, await this.limitMoves(tab, all));
 
 				res.json({ ok: true, data: { dragged: sent === all.length, from: { x: fromPoint.x, y: fromPoint.y }, to: { x: toPoint.x, y: toPoint.y }, steps, ...(dialog ? { dialog } : {}) } });
 			} catch (err) {

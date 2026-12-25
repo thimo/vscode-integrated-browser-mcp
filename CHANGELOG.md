@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The note that `browser_press_key` returns for Escape now names the VS Code versions it applies to.** VS Code [fixed](https://github.com/microsoft/vscode/pull/354628) that Escape does not close popovers and dialogs, but the fix is not in 1.151. Escape together with Ctrl, Cmd or Alt gets the general note about shortcuts.
 
 ### Fixed
+- **`browser_click` and `browser_drag` are no longer slow in a tab that is not visible.** A page that does not render confirms a mouse move only after 5 seconds in VS Code 1.151, so a click in a tab behind another one took 5 seconds and a drag took that long for every step. They now wait at most 50 milliseconds per move in such a tab.
 - **`browser_click` and `browser_drag` no longer hang under `browser_emulate` with `mobile: true`.** Touch emulation turned the mouse press into a touch that the mouse release never ended. The page saw a long press, VS Code opened its context menu, and the call did not return. Under touch emulation both tools now send touch input: a click is a tap and a drag is a touch move, and both return `method: "touch"`. A right click is refused under touch emulation, because touch has no right button. Context: [#31](https://github.com/thimo/vscode-integrated-browser-mcp/issues/31).
 
 ## [0.10.1] — 2026-12-01

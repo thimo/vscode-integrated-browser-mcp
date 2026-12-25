@@ -883,6 +883,37 @@ const section = name => console.log(`\n${name}`);
 			const result = await BridgeServer.prototype.sendInput.call({}, tab, [{ method: 'move', params: {} }, { method: 'down', params: {}, release }, release]);
 			return [result.sent, Boolean(result.dialog), sent.map(m => m.method).filter(m => m !== 'Runtime.evaluate')];
 		};
+		{
+			const { tab, sent, reply } = newTab();
+			tab._browserTabSession.sendMessage = async m => { sent.push(m); if (m.method !== 'move') reply(m); };
+			const result = await BridgeServer.prototype.sendInput.call({}, tab, [{ method: 'move', params: {}, maxWaitMs: 5 }, { method: 'down', params: {} }]);
+			eq('a move the page does not confirm does not hold up the press', [result.sent, sent.map(m => m.method)], [2, ['move', 'down', 'Runtime.evaluate']]);
+			tab.pending.forEach(p => p.resolve());
+		}
+		{
+			const { tab, sent } = newTab();
+			const running = BridgeServer.prototype.sendInput.call({}, tab, [{ method: 'move', params: {}, maxWaitMs: 5 }, { method: 'down', params: {}, release: { method: 'up', params: {} } }]);
+			await new Promise(resolve => setTimeout(resolve, 30));
+			tab.handleEvent('Page.javascriptDialogOpening', { type: 'confirm', message: 'hover' });
+			const result = await running;
+			eq('a dialog from an unconfirmed move means the press was dropped', [result.sent, result.dialog.message, sent.map(m => m.method)], [1, 'hover', ['move', 'down']]);
+		}
+		{
+			const { tab, sent, reply } = newTab();
+			tab._browserTabSession.sendMessage = async m => {
+				sent.push(m);
+				if (m.method === 'move') setTimeout(() => tab.pending.get(m.id).reject(new Error('late')), 15);
+				else if (m.method === 'down') setTimeout(() => reply(m), 30);
+				else reply(m);
+			};
+			const outcome = await BridgeServer.prototype.sendInput.call({}, tab, [{ method: 'move', params: {}, maxWaitMs: 5 }, { method: 'down', params: {} }]).catch(err => err.message);
+			eq('a move that fails after its wait fails the call', outcome, 'late');
+		}
+		{
+			const steps = [{ params: { type: 'mouseMoved' } }, { params: { type: 'mousePressed' } }];
+			const limits = async value => (await BridgeServer.prototype.limitMoves.call({}, { send: async () => ({ result: { value } }) }, steps)).map(s => s.maxWaitMs);
+			eq('only moves in a hidden page get a limited wait', [await limits('hidden'), await limits('visible')], [[50, undefined], [undefined, undefined]]);
+		}
 		eq('no dialog: every step is sent once', await run(0), [3, false, ['move', 'down', 'up']]);
 		eq('a dialog on hover stops before the press, without a stray release', await run(1), [1, true, ['move']]);
 		eq('a dialog on press queues the release', await run(2), [2, true, ['move', 'down', 'up']]);
