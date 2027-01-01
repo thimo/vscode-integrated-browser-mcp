@@ -5,6 +5,12 @@ All notable changes to the Integrated Browser MCP extension are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+- **Discord no longer asks for a login in every new tab.** Discord compares the size of the window with the size of the page, and takes a large difference for open developer tools. It then hides its login from other tabs. In VS Code a page is one panel of a larger window, so the check was often wrong. In tabs that the bridge opens, `window.outerWidth` and `window.outerHeight` now return the size of the page. In a tab that a page opens itself, such as a popup, this can start at the second page. Context: [#32](https://github.com/thimo/vscode-integrated-browser-mcp/issues/32).
+- **Without the proposed browser API, the first `browser_navigate` no longer loads the page twice.** The bridge opened its tab on the page and then navigated to it again. It now opens an empty tab first.
+
 ## [0.11.0] — 2026-12-25
 
 ### Added

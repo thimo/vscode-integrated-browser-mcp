@@ -194,7 +194,7 @@ export class BridgeServer {
 	private server: http.Server | null = null;
 	private cdp: CDPManager;
 	private log: vscode.OutputChannel;
-	private ensureBrowser: ((url?: string, clientId?: string) => Promise<void>) | null = null;
+	private ensureBrowser: ((clientId?: string) => Promise<void>) | null = null;
 	private emulatePath: 'emulation' | 'page' | 'unknown' = 'unknown';
 	/** Set when listening on a unix socket / named pipe instead of a TCP port. */
 	private socketPath: string | null = null;
@@ -221,7 +221,7 @@ export class BridgeServer {
 		this.setupRoutes();
 	}
 
-	setEnsureBrowser(fn: (url?: string, clientId?: string) => Promise<void>): void {
+	setEnsureBrowser(fn: (clientId?: string) => Promise<void>): void {
 		this.ensureBrowser = fn;
 	}
 
@@ -240,11 +240,9 @@ export class BridgeServer {
 
 	/**
 	 * Middleware that ensures at least one tab exists. If none exist, lazy-launches
-	 * a browser. For `/navigate` (which has a URL), the launch navigates directly
-	 * to the target; other endpoints get about:blank. Errors out if still no tab
-	 * after the launch attempt.
+	 * a browser on about:blank. Errors out if still no tab after the launch attempt.
 	 */
-	private requireAnyTab(lazyUrl?: (req: express.Request) => string | undefined): (req: express.Request, res: express.Response, next: express.NextFunction) => void {
+	private requireAnyTab(): (req: express.Request, res: express.Response, next: express.NextFunction) => void {
 		return (req, res, next) => {
 			const run = async () => {
 				// Enforce before creating or touching anything: /navigate is the
@@ -253,7 +251,7 @@ export class BridgeServer {
 				await this.enforceTabAccess().catch(() => undefined);
 				if (this.cdp.tabCount === 0 && this.ensureBrowser) {
 					this.log.appendLine('[HTTP] No tabs, launching browser...');
-					await this.ensureBrowser(lazyUrl?.(req), this.clientIdFor(req));
+					await this.ensureBrowser(this.clientIdFor(req));
 				}
 				if (this.cdp.state !== 'connected') {
 					res.json({ ok: false, error: 'CDP not connected' });
@@ -617,7 +615,7 @@ export class BridgeServer {
 		});
 
 		const existingTab = this.requireExistingTab();
-		const anyTabLazyNavigate = this.requireAnyTab(req => req.body?.url as string | undefined);
+		const anyTab = this.requireAnyTab();
 		// Endpoints that can move the page also claim the tab (number + marker).
 		const controls = this.notesControl();
 
@@ -744,7 +742,7 @@ export class BridgeServer {
 		});
 
 		// Navigation
-		this.app.post('/navigate', anyTabLazyNavigate, async (req, res) => {
+		this.app.post('/navigate', anyTab, async (req, res) => {
 			try {
 				const { url, tabId } = req.body;
 				if (!url) {

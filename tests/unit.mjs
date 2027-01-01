@@ -805,6 +805,42 @@ const section = name => console.log(`\n${name}`);
 	}
 }
 
+// -------------------------------------------------------------- window size
+{
+	section('CDPTab window size — a page sees its own size as the window size (#32)');
+	const { CDPTab } = await load('src/cdp-tab.ts');
+	const tab = new CDPTab('tab-test', { appendLine() {} });
+	const sent = [];
+	tab._pageSessionId = 'page';
+	tab._browserTabSession = {
+		sendMessage: async m => { sent.push(m); tab.handleMessage({ id: m.id, result: { identifier: '7' } }); },
+		close: async () => {},
+	};
+	await tab.reportPageSizeAsWindowSize();
+	eq('registered for later pages and run in the current one', sent.map(m => m.method), ['Page.addScriptToEvaluateOnNewDocument', 'Runtime.evaluate']);
+
+	const run = (real, page, screen = { width: 2056, height: 1329 }) => {
+		const window = { innerWidth: page[0], innerHeight: page[1] };
+		['outerWidth', 'outerHeight'].forEach((name, i) => Object.defineProperty(window, name, { configurable: true, get: () => real[i] }));
+		window.top = window;
+		const runScript = () => new Function('window', 'screen', sent[0].params.source)(window, screen);
+		runScript();
+		runScript();
+		return window;
+	};
+	const page = run([2056, 1254], [1341, 1144]);
+	eq('the window size is the page size, also when the script runs twice', [page.outerWidth, page.outerHeight], [1341, 1144]);
+	page.innerWidth = 900;
+	eq('and follows a resize', page.outerWidth, 900);
+	page.outerWidth = 5;
+	eq('a page can still overwrite it', page.outerWidth, 5);
+	const phone = run([390, 844], [980, 2121], { width: 390, height: 844 });
+	eq('under mobile emulation it stays the device size', [phone.outerWidth, phone.outerHeight], [390, 844]);
+
+	await tab.disconnect();
+	eq('the registration is removed on disconnect', [sent.at(-1).method, sent.at(-1).params], ['Page.removeScriptToEvaluateOnNewDocument', { identifier: '7' }]);
+}
+
 // ------------------------------------------------------------------ dialogs
 {
 	section('CDPTab dialogs — an open dialog fails page commands at once instead of after the timeout');

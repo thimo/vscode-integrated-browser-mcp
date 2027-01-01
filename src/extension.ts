@@ -310,7 +310,7 @@ async function startBridge(context: vscode.ExtensionContext): Promise<void> {
 
 		// 3. HTTP server (socket-first, TCP fallback)
 		httpServer = new BridgeServer(cdp, log, getWorkspacePath());
-		httpServer.setEnsureBrowser((url, clientId) => ensureBrowser(url, clientId));
+		httpServer.setEnsureBrowser(clientId => ensureBrowser(clientId));
 		actualEndpoint = await listenBest(httpServer, config, preferredPort);
 		running = true;
 		statusBar.update(cdp.state, true, cdp.transport, summarizeTabs());
@@ -396,7 +396,7 @@ async function startBridge(context: vscode.ExtensionContext): Promise<void> {
  * proposed API is available, open the tab directly to that URL to avoid an
  * about:blank flash.
  */
-async function ensureBrowser(url?: string, clientId?: string): Promise<void> {
+async function ensureBrowser(clientId?: string): Promise<void> {
 	if (cdp?.state === 'connected') return;
 	if (browserLaunching || cdp?.state === 'connecting') {
 		await new Promise<void>((resolve, reject) => {
@@ -430,7 +430,7 @@ async function ensureBrowser(url?: string, clientId?: string): Promise<void> {
 	}
 	browserLaunching = true;
 	try {
-		await launchBrowser(url, clientId);
+		await launchBrowser(clientId);
 	} finally {
 		browserLaunching = false;
 	}
@@ -479,13 +479,7 @@ async function launchBrowserViaProposedApi(clientId?: string): Promise<boolean> 
 	}
 }
 
-async function launchBrowser(_lazyUrl?: string, clientId?: string): Promise<void> {
-	// The URL hint is currently unused for the proposed-API path (we always
-	// open about:blank and let the caller navigate). The debug-session path
-	// bakes it into the launch config so the very first page load is the
-	// target — one fewer navigation round-trip.
-	const initialUrl = _lazyUrl ?? 'about:blank';
-
+async function launchBrowser(clientId?: string): Promise<void> {
 	// Prefer VS Code's proposed `browser` API when available — it bypasses
 	// vscode-js-debug entirely, eliminating the event-forwarding limitations
 	// that prevent worker/service-worker events from reaching us.
@@ -526,7 +520,8 @@ async function launchBrowser(_lazyUrl?: string, clientId?: string): Promise<void
 		type: browserType,
 		request: 'launch',
 		name: 'Integrated Browser MCP',
-		url: initialUrl,
+		// The caller navigates once the tab is set up, as on the proposed-API path.
+		url: 'about:blank',
 		internalConsoleOptions: 'neverOpen',
 	}, {
 		noDebug: true,
@@ -759,7 +754,7 @@ async function openInBrowser(uri?: vscode.Uri): Promise<void> {
 			return;
 		}
 		// Fallback path: lazy-launch if needed, then navigate active tab.
-		await ensureBrowser(url);
+		await ensureBrowser();
 		const tab = cdp.getTab();
 		if (!tab) {
 			vscode.window.showErrorMessage('No active browser tab to navigate.');

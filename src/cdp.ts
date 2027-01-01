@@ -230,6 +230,10 @@ export class CDPManager {
 					// opener, not to whichever client happens to touch it next.
 					const openerClientId = this.clients.owner(other.tabId);
 					if (openerClientId) this.clients.setOwner(tab.tabId, openerClientId);
+					// Not awaited: a dialog on the page would hold up the adoption.
+					// The first page is loading already, so it may still see the
+					// real window size.
+					void tab.reportPageSizeAsWindowSize();
 					this.log.appendLine(`[Bridge] Tab ${tab.tabId} inherited ownership from opener ${openerId}`);
 					return;
 				}
@@ -446,6 +450,7 @@ export class CDPManager {
 			try { await browserTab.close(); } catch { /* already closed */ }
 			throw err;
 		}
+		await tab.reportPageSizeAsWindowSize();
 		if (url !== 'about:blank') {
 			await tab.send('Page.navigate', { url });
 			// Don't return until the tab reports the destination. Returning
@@ -549,6 +554,7 @@ export class CDPManager {
 		}
 		const tab = new CDPTab('tab-main', this.log);
 		tab.bridgeOwned = bridgeOwned;
+		tab.hidesWindowSize = bridgeOwned;
 		// Same rule as `adoptBrowserTab`: opening the tab is itself an action, so a
 		// bridge-launched one is numbered at once. An adopted one waits until an
 		// agent actually works in it.

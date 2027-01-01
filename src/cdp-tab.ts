@@ -155,6 +155,31 @@ export function stripComposedLabel(label: string, url: string): string {
 	return label;
 }
 
+/**
+ * Lets `outerWidth` and `outerHeight` follow the size of the page. Under mobile
+ * emulation the browser already reports the size of the device, and a page
+ * without a viewport tag is larger than that, so the real value is kept there.
+ * Frames are left alone: their size differs from the window in every browser.
+ */
+const WINDOW_SIZE_SCRIPT = `(() => {
+	if (window !== window.top || window.__bridgeWindowSize) return;
+	Object.defineProperty(window, '__bridgeWindowSize', { value: true });
+	for (const side of ['Width', 'Height']) {
+		const outer = 'outer' + side;
+		const real = Object.getOwnPropertyDescriptor(window, outer).get;
+		Object.defineProperty(window, outer, {
+			configurable: true,
+			enumerable: true,
+			get: () => {
+				const size = real.call(window);
+				const page = window['inner' + side];
+				return size < page && size === screen[side.toLowerCase()] ? size : page;
+			},
+			set: value => Object.defineProperty(window, outer, { configurable: true, enumerable: true, writable: true, value }),
+		});
+	}
+})()`;
+
 export class CDPTab {
 	readonly tabId: string;
 
@@ -609,6 +634,8 @@ export class CDPTab {
 					await this.subscribeToEvents();
 					await this.establishPageSession();
 					await this.enableDomains();
+					// Also after a reconnect: the registration may be gone with the old connection.
+					if (this.hidesWindowSize) await this.reportPageSizeAsWindowSize();
 					// Flip to 'connected' only after bootstrap is complete (see
 					// comment in connectToBrowserTab for why).
 					this.setState('connected');
@@ -672,6 +699,42 @@ export class CDPTab {
 			);
 		}
 	}
+
+	/**
+	 * Make the page see its own size as the size of the window, from now on and
+	 * in every page the tab visits. VS Code shows a page in one panel of a larger
+	 * window, and some sites read that difference as open developer tools:
+	 * Discord then hides its login from other tabs (#32). Call it before the
+	 * first navigation, because a page can check as soon as it loads.
+	 *
+	 * This has to run before the scripts of the page, so unlike the title prefix
+	 * it is registered with the browser. A registration that is left behind after
+	 * a crash does no harm: the script depends on nothing in this instance.
+	 */
+	async reportPageSizeAsWindowSize(): Promise<void> {
+		this.hidesWindowSize = true;
+		try {
+			const { identifier } = await this.send('Page.addScriptToEvaluateOnNewDocument', { source: WINDOW_SIZE_SCRIPT }, { queueBehindDialog: true }) as { identifier: string };
+			this.windowSizeScriptId = identifier;
+			await this.send('Runtime.evaluate', { expression: WINDOW_SIZE_SCRIPT });
+		} catch (err) {
+			this.log.appendLine(`[CDP:${this.tabId}] Could not set the window size the page sees: ${err}`);
+		}
+	}
+
+	/** Stop doing so for the next pages. The current page keeps it, because a change would trigger its check. */
+	private async removeWindowSizeScript(): Promise<void> {
+		const identifier = this.windowSizeScriptId;
+		this.hidesWindowSize = false;
+		this.windowSizeScriptId = null;
+		const hasTransport = (this.ws && this.ws.readyState === WebSocket.OPEN) || this._browserTabSession !== null;
+		if (!identifier || !hasTransport) return;
+		await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }, { timeoutMs: 2000, queueBehindDialog: true }).catch(() => undefined);
+	}
+
+	/** Set before connecting to have the script in place before the tab reports `connected`. */
+	hidesWindowSize = false;
+	private windowSizeScriptId: string | null = null;
 
 	/**
 	 * The prefix is re-applied per document instead of being registered with
@@ -1386,6 +1449,7 @@ export class CDPTab {
 		// If we cleared it first, the command would route to the browser/root
 		// level and never reach the page, leaving stale markers on the tab.
 		await this.removeTitlePrefix();
+		await this.removeWindowSizeScript();
 		this._session = null;
 		this._sessionId = null;
 		this._pageSessionId = null;
