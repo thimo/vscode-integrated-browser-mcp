@@ -77,6 +77,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
-      - run: echo "All required jobs passed or were skipped."
+      # Checks for the expected results instead of looking for a failure. A job
+      # that never gets a runner is reported as neither failure nor cancelled.
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "changes=$CHANGES code=$CODE test=$TEST"
+          case "$CHANGES/$CODE/$TEST" in
+            success/true/success | success/false/skipped) ;;
+            *) exit 1 ;;
+          esac
